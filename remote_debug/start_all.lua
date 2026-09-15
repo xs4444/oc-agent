@@ -1,5 +1,13 @@
--- start_all.lua — 冷启动入口 (部署到机器人 /home/start_all.lua)
--- 拉起 v6 守护 (/home/remote_host.lua, 端口 8100) 作为一个 detached 线程。
+-- start_all.lua — 冷启动入口 (部署到机器人 /home/start_all.lua 或软盘)
+-- 拉起 v6 守护 (remote_host.lua, 端口 8100) 作为一个 detached 线程。
+--
+-- 自定位 (2026-09-15, 换盘救援): 不再硬编码 /home/remote_host.lua。
+--   按"脚本在哪, 服务器就在哪"解析: 先找与 start_all.lua 同目录的
+--   remote_host.lua (软盘场景), 再找 /home/remote_host.lua (根盘场景),
+--   最后扫描 fs.mounts() 找任一含 remote_host.lua 的挂载 (短名每 boot 变,
+--   绝不硬编码)。标记文件目录同样解析到可写位置 (/home → 脚本同目录 →
+--   任一可写挂载), 换盘后 /home 不存在时不漂移。详见下方 self_dir/find_server/
+--   resolve_marker_dir。
 --
 -- v6-only (2026-09-14): v5 一次性协议 (remote_debug.lua / 端口 8001) 已废弃
 --   —— 它是 v6 的严格子集 (ops ping/info/exec/read/write/delete ⊂ v6 的同 6 个
@@ -53,10 +61,55 @@ local component = require("component")
 local event = require("event")
 local thread = require("thread")
 local computer = require("computer")
+local fs = require("filesystem")
 
--- 路径常量
-local V6_PATH = "/home/remote_host.lua"
 local V6_PORT = 8100
+
+-- 自定位: 解析本脚本自身所在目录 (不硬编码路径)。
+-- 换盘后 /home 可能不存在, 而软盘上 start_all.lua 与 remote_host.lua 同目录,
+-- 故须按"脚本在哪, 服务器就在哪"来定位, 而非写死 /home。
+-- debug.getinfo(1, "S").source 形如 "@/mnt/3e9/start_all.lua" 或 "@/home/start_all.lua";
+-- 去掉前导 "@" 后取目录部分。无目录 (从 cwd 运行) 时返回 "."。
+local function self_dir()
+  local info = debug.getinfo(1, "S")
+  local src = info and info.source or ""
+  src = src:match("^@(.*)$") or src
+  local dir = src:match("^(.*)/[^/]*$")
+  return dir or "."
+end
+local SELF_DIR = self_dir()
+
+-- 查找 remote_host.lua, 搜索顺序:
+--   (a) 与 start_all.lua 同目录 (软盘场景: 软盘上就有 remote_host.lua)
+--   (b) /home/remote_host.lua (根盘场景: 常规部署)
+--   (c) 扫描 fs.mounts() 找任一含 remote_host.lua 的挂载
+--       (挂载短名每 boot 变, 绝不硬编码 3e9 之类)
+-- 返回找到的路径; 找不到返回 nil。
+local function find_server()
+  local candidates = {
+    SELF_DIR .. "/remote_host.lua",
+    "/home/remote_host.lua",
+  }
+  for _, path in ipairs(candidates) do
+    if fs.exists(path) then return path end
+  end
+  for _, mount in fs.mounts() do
+    if mount and mount ~= "/" then
+      local path = mount .. "/remote_host.lua"
+      if fs.exists(path) then return path end
+    end
+  end
+  return nil
+end
+
+local V6_PATH = find_server()
+if not V6_PATH then
+  -- 命名所有已试位置, 便于操作员在 console 直接看到问题。
+  print("start_all: remote_host.lua 未找到 (已试: "
+    .. SELF_DIR .. "/remote_host.lua, /home/remote_host.lua, 及所有挂载)")
+  event.onError("start_all: remote_host.lua not found")
+  return
+end
 
 -- 找 modem
 local modemAddr
@@ -74,9 +127,41 @@ end
 -- 注册表: 线程句柄 (per-process; stop() 和重入用)
 _G.__remoted_threads = _G.__remoted_threads or {}
 
--- 标记文件: /home/.remoted_lock_<port>, 内容为启动时的 computer.uptime()
+-- 标记文件目录: 解析到一个可写位置 (换盘后 /home 可能不存在)。
+-- 顺序: (a) /home (常规), (b) 脚本同目录 (软盘场景), (c) 任一可写挂载。
+-- 用写探针 (io.open "w" + 删除) 探测可写性, 与 src/agent/config.lua 的
+-- find_writable_base() 同法。只解析一次, 缓存到 MARKER_DIR。
+-- 选 /home 优先的原因: 根盘场景下 /home 一直可写且是历史标记所在,
+-- 保持路径不变可让旧标记继续被读到 (幂等性不漂移)。
+local function resolve_marker_dir()
+  local candidates = { "/home", SELF_DIR }
+  for _, dir in ipairs(candidates) do
+    local probe = dir .. "/.remoted_write_probe"
+    local f = io.open(probe, "w")
+    if f then
+      f:close()
+      os.remove(probe)
+      return dir
+    end
+  end
+  for _, mount in fs.mounts() do
+    if mount and mount ~= "/" then
+      local probe = mount .. "/.remoted_write_probe"
+      local f = io.open(probe, "w")
+      if f then
+        f:close()
+        os.remove(probe)
+        return mount
+      end
+    end
+  end
+  return "/home"  -- 放弃; 调用方处理写错误
+end
+local MARKER_DIR = resolve_marker_dir()
+
+-- 标记文件: <MARKER_DIR>/.remoted_lock_<port>, 内容为启动时的 computer.uptime()
 local function marker_path(port)
-  return "/home/.remoted_lock_" .. port
+  return MARKER_DIR .. "/.remoted_lock_" .. port
 end
 
 -- 读标记: 返回存储的 uptime (number); 无标记/不可解析 → nil
@@ -170,5 +255,8 @@ end
 
 local v6_status = start_daemon(V6_PORT, force)
 
-print("start_all: v6=" .. v6_status)
+-- 报告服务器加载来源 (server=) 与标记目录 (marker_dir=), 便于操作员在
+-- console 直接看到守护从哪块盘拉起、幂等标记写在哪。
+print("start_all: v6=" .. v6_status
+  .. " (server=" .. V6_PATH .. ", marker_dir=" .. MARKER_DIR .. ")")
 return
