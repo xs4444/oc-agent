@@ -412,6 +412,29 @@ local function handle_cancel(sender, id, payload)
   send_reply(sender, string.format("v6|%s|cancel|err|no running op %s", id, escape(target_id)))
 end
 
+-- 主机名: 用 OpenOS **原生**机制 (/etc/hostname), 不自造文件。
+--   OpenOS 的 computer.address() 只给一串 UUID, 而人类/LLM 需要的是
+--   "这台是谁"。原生 hostname 机制完整可用:
+--     · /etc/hostname 存名字 (bin/hostname.lua 读写)
+--     · boot/94_shell.lua 开机自动 loadfile("/bin/hostname.lua")("--update")
+--       → 设 $HOSTNAME / $HOSTNAME_SEPARATOR (PS1 提示符会显示它)
+--     · 命令行 `hostname` 直接可查/可改
+--   故我们只在 info 里透出它, 让主控侧一眼分清对端身份。
+--   实测痛点(2026-09-15): 主控侧曾把"游戏机"与"机器人"的磁盘/文件搞混,
+--   根因就是对端没有自报身份的东西 —— 这正是本字段要消除的。
+--   返回: 名字 (首行, 去空白); 未设置 → "-" (显式区别于"名字为空")。
+local function get_hostname()
+  local f = io.open("/etc/hostname", "rb")
+  if not f then return "-" end
+  local line = f:read("*l")
+  f:close()
+  if not line then return "-" end
+  line = line:gsub("^%s+", ""):gsub("%s+$", "")
+  if line == "" then return "-" end
+  -- hostname 会被塞进纯文本信封, 转义 '|' 与 '\\' 以免破坏字段切分
+  return (line:gsub("\\", "\\\\"):gsub("|", "\\|"))
+end
+
 local function get_info_payload()
   local comps = {}
   for _, ctype in pairs(component.list()) do
@@ -419,6 +442,7 @@ local function get_info_payload()
   end
   table.sort(comps)
   return "id=" .. tostring(computer_address())
+    .. "|host=" .. get_hostname()
     .. "|uptime=" .. string.format("%.1f", computer_uptime())
     .. "|freeMem=" .. tostring(computer_freeMemory())
     .. "|totalMem=" .. tostring(computer_totalMemory())

@@ -75,11 +75,13 @@ local function find_modem(want_addr)
 end
 
 -- 统一把超时映射为对外的结果 table（规则 2: offline 显式）
-local function offline_result(timeout)
+-- peer: 可选的对端标识串 (主机名/地址), 拼进消息以免调用方认错机器。
+local function offline_result(timeout, peer)
   return {
     ok = false,
     offline = true,
-    err = "REMOTE_OFFLINE (no reply within " .. tostring(timeout)
+    err = "REMOTE_OFFLINE" .. (peer and (" [peer=" .. peer .. "]") or "")
+      .. " (no reply within " .. tostring(timeout)
       .. "s — host may be powered off / out of modem range)",
   }
 end
@@ -91,11 +93,12 @@ end
 -- 但机器人**在线且正在执行**, 只是命令比 timeout 慢。LLM 调用方据此会误判
 -- "对端掉线/断电", 做出错误决策(重连、上报故障、重启对端)。这正是本项目
 -- 反复出问题的那类信息歧义(事故 A/B/本次混乱循环同源)。
-local function timeout_result(timeout, op)
+local function timeout_result(timeout, op, peer)
   return {
     ok = false,
     timeout = true,
-    err = "REMOTE_TIMEOUT (" .. tostring(op) .. " no reply within " .. tostring(timeout)
+    err = "REMOTE_TIMEOUT" .. (peer and (" [peer=" .. peer .. "]") or "")
+      .. " (" .. tostring(op) .. " no reply within " .. tostring(timeout)
       .. "s — peer may still be running the command; the channel itself is NOT known to be down)",
   }
 end
@@ -225,6 +228,14 @@ end
 -- 诊断**, 会把调用方(尤其 LLM)引向"对端掉线/断电"的错误结论。
 -- 做法: 先一次短 ping 探活。活 → 回收该 op 的远端槽位(exec/write 会占槽)
 -- 并报 REMOTE_TIMEOUT; 连 ping 也无回复 → 才报 REMOTE_OFFLINE。
+-- 对端标识串: 优先主机名 (服务端 /etc/hostname), 回退地址前 8 位。
+-- 用于把所有"认不出对端"的报错都标上身份。
+local function peer_tag(h)
+  if h and h._host and h._host ~= "" and h._host ~= "-" then return h._host end
+  if h and h.addr then return tostring(h.addr):sub(1, 8) end
+  return nil
+end
+
 local function resolve_timeout(h, op, timeout, target_id)
   local pk = v6_next_id(h)
   local pong = v6_send(h, string.format("v6|%d|ping|", pk))
@@ -232,10 +243,10 @@ local function resolve_timeout(h, op, timeout, target_id)
   if pong then
     h._alive = true
     if target_id then reclaim_slot(h, target_id) end
-    return timeout_result(timeout, op)
+    return timeout_result(timeout, op, peer_tag(h))
   end
   h._alive = false
-  return offline_result(timeout)
+  return offline_result(timeout, peer_tag(h))
 end
 
 -- 协议探测: 发 "v6|1|ping|" 并等任意回复 (墙钟 deadline)。
@@ -330,6 +341,7 @@ function M.connect(remote_addr, opts)
     _id = 1,         -- v6 消息 id (探针用 1)
     _inflight = 0,   -- 在飞 v6 op 数 (keepalive 跳过判据)
     _authed = nil,
+    _host = nil,     -- 对端主机名 (首次 info 后填充; 供日志/报错标注身份)
     closed = false,
   }
   setmetatable(h, { __index = M_h })
@@ -381,7 +393,7 @@ function M_h:ping()
   local frame = v6_wait(self, id, self.ping_timeout, "pong")
   if not frame then
     self._alive = false
-    return offline_result(self.ping_timeout)
+    return offline_result(self.ping_timeout, peer_tag(self))
   end
   if frame.status ~= "ok" then
     return { ok = false, err = frame.payload }
@@ -400,13 +412,20 @@ function M_h:info()
   local frame = v6_wait(self, id, self.ping_timeout, "info")
   if not frame then
     self._alive = false
-    return offline_result(self.ping_timeout)
+    return offline_result(self.ping_timeout, peer_tag(self))
   end
   if frame.status ~= "ok" then
     return { ok = false, err = frame.payload }
   end
   self._pd = frame.payload:match("pd=(%S+)")
-  return { ok = true, info = frame.payload, pd = self._pd }
+  -- 主机名 (服务端 /etc/hostname; 未设置 = "-")。转义还原: 与 v6 的
+  -- 字段转义同规则 (先 \\ 后 |)。带上它是为了让调用方在任何日志/报错里
+  -- 都能一眼认出对端是谁 —— 主控侧曾把游戏机与机器人搞混, 根因即对端
+  -- 没有自报身份 (computer.address() 只是一串 UUID, 人读不出来)。
+  local raw_host = frame.payload:match("|host=([^|]*)")
+  local host = raw_host and v6_unescape(raw_host) or nil
+  self._host = host
+  return { ok = true, info = frame.payload, pd = self._pd, host = host }
 end
 
 -- exec → {ok=true, code=0, out=..., stderr=..., truncated=false}
@@ -592,6 +611,17 @@ end
 -- 最近一次操作后主机是否在线（nil=尚无回复记录）
 function M_h:alive()
   return self._alive
+end
+
+-- who() → 对端身份串 (主机名; 未设置时为地址前 8 位)。
+-- 便于日志/报错标注"我现在操作的是哪台"。不额外发帧: 用 connect 时
+-- 已取得的 host (见 connect 里的自动 info)。None 则按需现取一次。
+function M_h:who()
+  local t = peer_tag(self)
+  if t then return t end
+  local i = self:info()
+  if i and i.ok then return peer_tag(self) end
+  return peer_tag(self) or "unknown"
 end
 
 -- 关闭（关本端端口；keepalive 线程见 closed 自行退出）。幂等。
