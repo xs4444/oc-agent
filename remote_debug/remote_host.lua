@@ -51,6 +51,21 @@ if not modemAddr then
 end
 
 local PORT = 8100  -- v6 唯一守护端口 (v5/8001 已退役; 9090/9091/9092 = subagent)
+
+-- ── 单实例自防 (2026-09-15 真机实证) ──────────────────────────────
+-- OpenOS 的 modem "open" 是**幂等**的: 同端口重复 open 不报错, 于是
+-- **多个守护可以共存于同一端口**并各自应答 —— 表现为"单次 ping 收到
+-- 2~3 条相同回复"(实测 v6|930001|pong|ok 收到 2 份)。上游 agent 每次
+-- exec 只发一帧却收多份回复, 会反复误判、重试, 直至撞循环护栏。
+-- 触发路径: rc 服务的 start() 与 shell 路径在 boot 期并发调用
+-- start_all.lua, 二者都在对方写 marker 之前通过幂等检查 (TOCTOU)。
+-- 故守护自身必须防御: 端口已被监听 = 已有实例 → 直接退出。
+-- (注意: 这里只判断, 不 close —— 关闭端口属于现有实例, 会打断它。)
+local ok_open, already = pcall(component.invoke, modemAddr, "isOpen", PORT)
+if ok_open and already then
+  print("remote_host: port " .. PORT .. " already open — another instance is running; exiting")
+  return
+end
 component.invoke(modemAddr, "open", PORT)
 local isWireless = component.invoke(modemAddr, "isWireless")
 

@@ -137,6 +137,16 @@ local function start_daemon(port, force)
   if not do_start then
     return "skipped (" .. reason .. ")"
   end
+  -- ⚠ 先占位再启动 (消除 TOCTOU 竞态):
+  --   原先"先起线程, 再写 marker"。若两个 start_all 几乎同时进入
+  --   (实测: rc 服务与 shell 路径在 boot 期并发), 双方都在对方写 marker
+  --   **之前**读到 stale/MISSING, 且端口**都还没打开** -> 双方都通过
+  --   decide_start -> **起了两个守护** -> 同端口重复应答, 单 ping 收 2~3 条
+  --   回复 (真机实测 v6|930001|pong|ok 收到 2 份, agent 因此反复受挫)。
+  --   修法: 在创建线程**之前**先写 marker 占位。后到者随即看到 fresh
+  --   → 跳过。marker 是跨进程唯一可见的互斥点 (端口要等线程真正 open
+  --   才开, 来不及当锁)。
+  write_marker(port)
   -- 启动守护 (线程体 pcall 包裹, 错误走 event.onError)
   local t = thread.create(function()
     local ok, err = pcall(dofile, V6_PATH)
@@ -146,8 +156,6 @@ local function start_daemon(port, force)
   end)
   t:detach()
   _G.__remoted_threads.v6 = t
-  -- 写标记 (记录本次启动的 uptime, 供后续进程判断)
-  write_marker(port)
   return "started (" .. reason .. ")"
 end
 
