@@ -177,33 +177,51 @@ python3 tools/remote_server.py client --base "$OC_REMOTE_BASE" \
 3. 软盘根已放**最新守护** 21,752 B（含 `host` 字段）——软盘是换盘后
    唯一的幸存介质，绝不能留旧版。
 
-**换盘后恢复（新盘已装 OpenOS）**：
+**软盘的角色（用户 2026-09-16 明确）**：
+> 「软盘只是一个便携版的被控程序，不需要直接自动启动。」
+
+⇒ **软盘 = 便携版被控程序**，只需能**手动运行**，**不需要** BIOS 启动入口。
+因此**不做**软盘 `/init.lua`、不做启动竞争处理、不做链式加载。
+软盘上的两个文件即全部所需：
+- `remote_host.lua`（被控程序本体，21,752 B）
+- `start_all.lua`（自定位启动器，11,376 B —— 优先在**自身所在目录**找守护）
+
+**换盘后使用（新盘已装 OpenOS）**：
 ```
-# 1) 找软盘挂载点（短名每个 boot 变）
+# 1) 找软盘挂载点（短名每个 boot 变，绝不硬编码）
 ls /mnt
-# 2) 从软盘布署守护到新盘 + 建自启    ← provision.lua（见 §8 待办）
-lua /mnt/<short>/provision.lua
-# 3) 或最简：直接跑软盘上的 start_all（自定位，会找到软盘同目录的守护）
+# 2) 从软盘直接拉起（start_all 自定位 → 找到软盘同目录的 remote_host.lua）
 lua /mnt/<short>/start_all.lua
 ```
+**真机已实证（2026-09-16）**：把守护副本放到 `/tmp`（模拟非 `/home` 路径）
+启动，端口打开且 `ping`/`exec` 均正常应答 —— 证明**程序可从任意路径运行**，
+不依赖 `/home`。（守护的临时文件仍写 `/home/rh_*`，新盘装 OpenOS 后
+`/home` 必然存在，故无影响。）
+
 **注意事项**：
-- `/etc/rc.cfg` 要用**合并**（新盘默认 `enabled = {}`）而不是覆盖整个文件。
+- `/etc/rc.cfg` 若要用 `rc enable` 方式建自启，必须**合并**（新盘默认
+  `enabled = {}`）而不是覆盖整个文件。rc.cfg 是 **Lua 赋值片段而非 JSON**
+  （`bin/rc.lua`：`loadfile('/etc/rc.cfg','t',env)`；`saveConfig` 对每个 key
+  写 `tostring(key).." = "..serialization.serialize(value).."\n"`）。
 - **绝不要**在 `/home/.shrc` 里写 `lua /home/start_all.lua` 钩子——
   `.shrc` 被每个 popen shell source（`bin/sh.lua:15-17`），会导致每条
   `h:exec` 都起一个守护（重复守护放大器，已移除，备份 `.shrc.bak_hook`）。
-- 机器人根盘**只剩 ~21.5K 可用（98% 用）**：写文件务必检查
+- 机器人根盘**只剩 ~19.5K 可用（99% 用）**：写文件务必检查
   `f:write` 返回值——容量不足时返回 `(nil,"not enough space")` **不抛错**
   （坑 #12），会**静默截断**。本轮实测：21,752 B 写到还差空间的盘上
   只落了 19,000 B，文件语法坏掉。**大文件优先用机器人本地 IO 复制**
-  （如从软盘 `io.open/io.read("*a")` 直写目标），绕开 modem 分块。
+  （如从软盘 `io.open/io.read("*a")` 直写目标），绕开 modem 分块
+  （v6 的 write 走 **temp + move 两步，需 ~2× 空间**）。
+- **`fs.rename` 在 OpenOS 不存在**（已 grep `lib/filesystem.lua` 确认）
+  ⇒ 不能指望原子替换写入。
 
 ## 8. 待办 / 可继续的方向
 
-1. **`provision.lua` + 软盘 `init.lua`（未完成）**：换盘后一键布署
-   （见 §7.5）。设计要点：源为软盘同目录；`rc.cfg` 合并写入；每步
-   **回读校验**；结束校验 `/home/start_all.lua` 能 `loadfile` 编译。
-   `init.lua` 需两种情形都安全：无 OpenOS 环境时打印指引并**落回 shell**
-   （绝不抛错 → 蓝屏，坑 #29）。
+1. **~~`provision.lua` + 软盘 `init.lua`~~ 已取消**（用户 2026-09-16：
+   软盘只需是可手动运行的便携被控程序，不需自动启动）。软盘两文件已就位
+   并真机验证通过。若日后想要"一条命令装到新盘 + 建自启"，再按需实现
+   `provision.lua`（要点：源为软盘同目录；`rc.cfg` 合并；每步回读校验；
+   检查 `f:write` 返回值；`fs.rename` 不可用）。
 2. **守护升级未生效**：机器人 `/home/remote_host.lua` 已落盘为
    21,752 B（含 `host` 字段），但**运行中的仍是旧进程**（`info.host` 仍
    返回 nil）。**文件已部署 ≠ 已生效**——需重启机器人或重启守护。
