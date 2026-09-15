@@ -17,15 +17,18 @@ cancel、auth。设计文档：`docs/REMOTE_PROTOCOL.md`（§8 有 32 条实证�
 
 | 项 | 状态 |
 |---|---|
-| 机器人（modem `84f13777-676d-4c8d-b608-6f5f1346b602`，computer id `491dbf5e-82d7-4611-a303-4a844589457c`） | 在线。**v6 守护（8100）在线**，由 rc 服务在启动时自动拉起。端口 8001 **已退役**（无守护） |
-| 机器人 `/home/remote_host.lua` | ✓ 16381B，v6 服务器（与仓库逐字节一致） |
-| 机器人 `/home/start_all.lua` | ✓ 7012B，冷启动（把 v6 起为 detached 线程后立即返回） |
+| 机器人（modem `84f13777-676d-4c8d-b608-6f5f1346b602`，computer id **`172449b7-7a09-4ef8-9fa9-a9d2856e622c`**） | 在线。**v6 守护（8100）在线**，由 rc 服务在启动时自动拉起。端口 8001 **已退役**（无守护）。★注意：早期文档记的 `491dbf5e-…` 已过期 |
+| 机器人根盘 | ⚠️ **1MB，98% 已用（仅 ~21.5K 可用）**。写文件必须检查返回值（坑 #12） |
+| 机器人 `/home/remote_host.lua` | ✓ 21,752 B（含 `host` 字段），**已落盘但运行中的是旧进程**（`info.host` 仍 nil） |
+| 机器人 `/home/start_all.lua` | 自定位版（不再硬编码 `/home`） |
 | 机器人 `/etc/rc.d/remoted.lua` | ✓ 2110B，rc 服务（`rc.cfg` → `enabled = {"remoted"}`） |
-| 机器人 `/home/.shrc` | ✓ 内容 `lua /home/start_all.lua`（二级保险；仅交互 shell 会 source） |
-| 机器人软盘 `3e9` | `remote_host.lua`(16381B) + `start_all.lua`(7012B)。**v5 `remote_debug.lua` 已删除** |
-| 游戏机 `/home/remote_client.lua` | ✓ 20550B，**v6-only v1.2**（旧版备份 `/home/remote_client.lua.v0327.bak`） |
-| 游戏机 `/home/e2e_v6.lua` | ✓ 11 场景 e2e 套件 |
-| v6 e2e | **11/11 ALL GREEN**（ping/info/exec/大输出/管道/失败附 err/小文件/50KB/删除/离线/cancel） |
+| 机器人 `/home/.shrc` | ✓ 钩子**已移除**（原文备份 `.shrc.bak_hook`）——它是重复守护放大器，勿写回 |
+| 机器人软盘 `3e9` | `remote_host.lua`(**21,752B, 最新**) + `start_all.lua` + `backup_home/`(77 文件) + `backup_root/`(8 文件)。可用 316.0K |
+| 游戏机 `/home/remote_client.lua` | ✓ 24,612 B，**v6-only**（含 `host` 解析与 `who()`） |
+| 游戏机根盘 | 4MB，**82% → 51%**（折叠归档已迁 `/mnt/857`，释放 1,268,170 B） |
+| 游戏机 `/mnt/857` | 4MB，**自动发现的归档盘**（`archive_dir`）：1,699,446 B 用 |
+| 机器人备份 | 游戏机 `/mnt/857/robot_home_backup/`，61 文件 / 394,827 B，**逐字节校验 61/61 一致** |
+| v6 e2e | **11/11 ALL GREEN**（2026-09-14 基线） |
 
 ### 2.2 仓库侧（`/home/<user>/aiProjects/mieAgent`）
 
@@ -126,6 +129,8 @@ python3 tools/remote_server.py client --base "$OC_REMOTE_BASE" \
 ## 7. 恢复流程（机器人失联时）
 
 1. `h:ping()`（8100）`offline=true` → 机器人掉电/暂停/超距/守护崩。
+   注意：**报错现在会带 `[peer=<主机名>]` 标注是哪台**（未设 hostname 时
+   回退地址前 8 位），凭此区分"机器人失联"与"游戏机失联"。
 2. 用户侧：充电/确认世界运行/靠近 modem 范围。
 3. **人工 console**（机器人屏幕键盘）：
    ```
@@ -136,20 +141,81 @@ python3 tools/remote_server.py client --base "$OC_REMOTE_BASE" \
    lua /home/start_all.lua
    ```
    **只跑这一条**——它把 v6 起为 detached 线程后立即返回，不占 console。
-   （软盘也有 `start_all.lua` 与 `remote_host.lua`，冷恢复不依赖 `/home` 存活。）
-4. 文件不丢：磁盘与软盘均有 v6 服务器。
+   `start_all.lua` 已**自定位**（`debug.getinfo` 取自身目录，依次找
+   同目录 → `/home` → 所有挂载的 `remote_host.lua`），故软盘上直接跑
+   `lua /mnt/<short>/start_all.lua` 也可，**不再硬编码 `/home`**。
+   短名每个 boot 会变，用 `ls /mnt` 现查。
+4. 掉电是**安全的**：真机实证 2026-09-16 机器人掉电后自行恢复，
+   `/etc/rc.d/remoted.lua` 重新拉起守护，且掉电清空了重复守护
+   （实测掉电前 2 份应答 → 掉电后 1 份）。
+
+## 7.5 换硬盘（格式化重装 OpenOS）—— 换盘前必读
+
+**场景（用户 2026-09-16 确认）**：机器人 1MB 根盘将被换成
+**同版本 OpenOS 的全新安装**（等同格式化重装）。软盘保留。
+
+**关键事实：守护硬耦合 OpenOS**（源码 + 真机实证）——
+- 宿主 BIOS 注入（不需磁盘）：`component`、`computer`、`unicode`、`package`。
+- **必须来自 OpenOS 磁盘**：`/lib/` 的 `event`/`thread`/`filesystem`/`shell`
+  等（传递闭包 12 个模块 ≈ 59,607 B）；`io.open` 来自 `/lib/io.lua`
+  （宿主 sandbox 里 **`io = nil`**，故意留空）；`os.remove`/`os.exit` 来自
+  `lib/core/full_filesystem.lua:339/349`；`os.sleep` 来自 `boot/02_os.lua`。
+- ⇒ **软盘（512KB）无法独立承载守护**。新盘装了 OpenOS 才满足该依赖。
+- 版本同源 ⇒ `fs.remove/delete`、`thread.create:detach()`、`os.exit` 语义
+  一致，无需版本兼容层。
+
+**换盘会丢失**（全在根盘）：`/home/*`（含守护与 start_all）、
+`/etc/rc.d/remoted.lua`、`/etc/rc.cfg`（`enabled` 回到 `{}`）、`/init.lua`。
+
+**换盘前已做的保全（2026-09-16 实测通过）**：
+1. 机器人根盘全部数据已备份到**游戏机** `/mnt/857/robot_home_backup/`
+   —— 61 文件 / 394,827 B，**逐字节校验 61/61 一致、0 缺失**（含
+   `beemaster/` 25 文件 319,576 B）。
+2. 软盘上另有 `backup_home/`(77 文件) + `backup_root/`(8 文件，含
+   `etc/rc.d/remoted.lua` + `rc.cfg` + `root_init.lua`)，且**扛过一次真实
+   掉电**（重启后重比 77 一致 / 0 不符）。
+3. 软盘根已放**最新守护** 21,752 B（含 `host` 字段）——软盘是换盘后
+   唯一的幸存介质，绝不能留旧版。
+
+**换盘后恢复（新盘已装 OpenOS）**：
+```
+# 1) 找软盘挂载点（短名每个 boot 变）
+ls /mnt
+# 2) 从软盘布署守护到新盘 + 建自启    ← provision.lua（见 §8 待办）
+lua /mnt/<short>/provision.lua
+# 3) 或最简：直接跑软盘上的 start_all（自定位，会找到软盘同目录的守护）
+lua /mnt/<short>/start_all.lua
+```
+**注意事项**：
+- `/etc/rc.cfg` 要用**合并**（新盘默认 `enabled = {}`）而不是覆盖整个文件。
+- **绝不要**在 `/home/.shrc` 里写 `lua /home/start_all.lua` 钩子——
+  `.shrc` 被每个 popen shell source（`bin/sh.lua:15-17`），会导致每条
+  `h:exec` 都起一个守护（重复守护放大器，已移除，备份 `.shrc.bak_hook`）。
+- 机器人根盘**只剩 ~21.5K 可用（98% 用）**：写文件务必检查
+  `f:write` 返回值——容量不足时返回 `(nil,"not enough space")` **不抛错**
+  （坑 #12），会**静默截断**。本轮实测：21,752 B 写到还差空间的盘上
+  只落了 19,000 B，文件语法坏掉。**大文件优先用机器人本地 IO 复制**
+  （如从软盘 `io.open/io.read("*a")` 直写目标），绕开 modem 分块。
 
 ## 8. 待办 / 可继续的方向
 
-1. **提交本次改动**（若尚未提交）：v5 删除 + v6-only 客户端 + 文档。见 `git status`。
-2. **软盘摆渡验证**：机器人软盘 `3e9` 现为 `remote_host.lua` + `start_all.lua`，
-   已删 v5。若机器人 `/home` 丢失，可从软盘恢复（`lua /mnt/3e9/start_all.lua`）。
-   注意软盘上的 `start_all.lua` 指向 `/home/remote_host.lua`——`/home` 丢失时需
-   先拷回，或临时改路径。**此路径尚未真机演练过**。
-3. **`start_rh2.lua`（8101 热升级桥）尚未在真机演练**——需要时按 `RESCUE.md`
-   的闸门走（只交替 ping，验证双 40/40 后再动 8100）。
-4. **可选**：`docs/REMOTE_PROTOCOL.md` §3 的 Phase 3（把 subagent 协议
-   9090/9091/9092 收编进 v6）仍未做。
+1. **`provision.lua` + 软盘 `init.lua`（未完成）**：换盘后一键布署
+   （见 §7.5）。设计要点：源为软盘同目录；`rc.cfg` 合并写入；每步
+   **回读校验**；结束校验 `/home/start_all.lua` 能 `loadfile` 编译。
+   `init.lua` 需两种情形都安全：无 OpenOS 环境时打印指引并**落回 shell**
+   （绝不抛错 → 蓝屏，坑 #29）。
+2. **守护升级未生效**：机器人 `/home/remote_host.lua` 已落盘为
+   21,752 B（含 `host` 字段），但**运行中的仍是旧进程**（`info.host` 仍
+   返回 nil）。**文件已部署 ≠ 已生效**——需重启机器人或重启守护。
+3. **重复守护缺陷**：已由 `ba3fff1` 修复（启动时 `isOpen(PORT)` 自防），
+   但真机曾实测"一次 ping 收 2 条回复"。掉电后当前为单守护；升级生效后
+   应复验一次。
+4. **`start_rh2.lua`（8101 热升级桥）尚未真机演练**（见 `RESCUE.md`）。
+5. **可选**：`docs/REMOTE_PROTOCOL.md` §3 Phase 3（subagent 9090-9092
+   收编进 v6）——用户明确指示跳过（"subagent 协议并未深度验证过"）。
+6. **游戏机 `/home` 清理（待用户授权）**：`sessions/` 1.4MB（活跃会话
+   383KB + 旧 `.txt` 496KB）、我的 `_fix.hex` 36KB、`gist_list.out` 136KB。
+   折叠归档已迁 `/mnt/857`（主盘 82%→51%）。
 
 ## 9. 用户偏好/约定（继承自历史会话）
 
