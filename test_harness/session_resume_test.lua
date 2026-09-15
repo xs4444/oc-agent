@@ -48,6 +48,7 @@ if not ok_sess or type(sess_mod) ~= "table" then
   os.exit(1)
 end
 local json = require("agent.json")
+local cfg_mod = require("agent.config")
 
 local pass, fail = 0, 0
 local function test(name, cond, detail)
@@ -289,6 +290,67 @@ do
   end
   sess_mod.set_paths(saved_path)
   os.execute('rm -rf "' .. tdir .. '"')
+end
+
+-- ════════════════════════════════════════════════════════════════
+-- ③ 冷归档目录迁 swap 盘（2026-09-16）
+--    真机: 主盘 82% 满, 两份 <history>.archive.jsonl 合计 1.27MB = 31%。
+--    archive_path() 必须跟随 config.archive_dir, 且 **两份归档**
+--    （主会话 agent_history.txt + /resume 会话 agent_history_<ts>.jsonl）
+--    都要改道 —— 只改一处会"读写分家"（读主盘旧归档 / 写 swap 新归档）,
+--    比不迁更隐蔽。
+-- ════════════════════════════════════════════════════════════════
+do
+  local saved_dir = cfg_mod.archive_dir
+  local saved_path2 = sess_mod.current_path()
+  test("archive_dir: config 导出非空字符串",
+    type(saved_dir) == "string" and saved_dir ~= "",
+    tostring(saved_dir))
+  test("archive_dir: session 暴露 archive_path()",
+    type(sess_mod.archive_path) == "function",
+    tostring(type(sess_mod.archive_path)))
+
+  -- 切到临时 swap 目录, 验证主会话归档改道
+  local swap = "test_swap_dir"
+  os.execute('mkdir -p "' .. swap .. '"')
+  cfg_mod.archive_dir = swap
+  sess_mod.set_paths("test_h.txt")
+  local p1 = sess_mod.archive_path()
+  test("archive_dir: 主会话归档落在 swap 盘",
+    p1 == swap .. "/test_h.txt.archive.jsonl", tostring(p1))
+
+  -- /resume 会话同样改道, 且保留自身文件名以便区分
+  sess_mod.set_paths("sessions/agent_history_162903596.4.jsonl")
+  local p2 = sess_mod.archive_path()
+  test("archive_dir: resume 会话归档也落 swap 盘（文件名可区分）",
+    p2 == swap .. "/agent_history_162903596.4.jsonl.archive.jsonl", tostring(p2))
+
+  -- 归档真的写进 swap 盘（端到端, 不只测路径函数）
+  sess_mod.set_paths("test_h2.txt")
+  local hook2 = sess_mod._internal
+  if type(hook2) == "table" and type(hook2.archive_folded) == "function" then
+    hook2.archive_folded({{role = "user", content = "swap-probe"}})
+    local fa = io.open(swap .. "/test_h2.txt.archive.jsonl", "r")
+    local content = fa and fa:read("*a") or ""
+    if fa then fa:close() end
+    test("archive_dir: archive_folded 实际写入 swap 盘",
+      content:find("swap-probe", 1, true) ~= nil, content:sub(1, 40))
+    os.remove(swap .. "/test_h2.txt.archive.jsonl")
+  else
+    test("archive_dir: archive_folded 钩子可用", false, "hook missing")
+  end
+
+  -- archive_dir 为空 → 回退旧语义（history_path 同目录）, 不静默丢失
+  cfg_mod.archive_dir = ""
+  sess_mod.set_paths("test_h3.txt")
+  local p3 = sess_mod.archive_path()
+  test("archive_dir: 空值回退旧语义（同目录）",
+    p3 == "test_h3.txt.archive.jsonl", tostring(p3))
+
+  -- 还原
+  cfg_mod.archive_dir = saved_dir
+  sess_mod.set_paths(saved_path2)
+  os.execute('rm -rf "' .. swap .. '"')
 end
 
 -- ════════════════════════════════════════════════════════════════

@@ -1526,6 +1526,116 @@ local config_path = writable_base .. "/agent_config.txt"
 local history_path = writable_base .. "/agent_history.txt"
 local sessions_dir = writable_base .. "/sessions"
 
+-- ═══ 冷归档目录（2026-09-16: 折叠归档迁 swap 盘）═══════════════════════
+-- 为什么: 真机 4MB 主盘 82% 已用, 其中 <history>.archive.jsonl 两份
+-- （主会话 732KB + /resume 会话 535KB）合计 1.27MB = 主盘 31%。而
+-- cap_archive 只把归档折半到 1MB 上限 → 它永远在 ~1MB 振荡、永久占住
+-- 主盘。用户要求: "折叠压缩后的信息应该存到 swap 盘而不是留在主盘"。
+--
+-- 自动发现(archive_dir 未显式配置时)的合格条件:
+--   ① 可写(写探针→删) ② 不是根 "/" ③ 不是 agent 自身部署盘
+--   (启发式: 挂载内含 agent.lua / agent/agent.lua) ④ 不是根盘的双挂载
+--   ⑤ 取剩余空间最大者
+-- ④ 必须用身份探针, 不能只看"可写+空闲": 真机曾遇 /mnt/32d 是**根盘双
+-- 挂载**而非独立盘(见 .opencode/skills/oc-remote/SKILL.md)。若选到它,
+-- 归档实际仍写在主盘上, 却以"看起来已迁走"的假象掩盖失败 —— 比不迁更坏。
+-- 无合格候选 → 回退 writable_base 并打印告警(宁可退回主盘, 也不能静默
+-- 选中伪装成 swap 的根盘挂载)。
+local function file_exists(p)
+  local f = io.open(p, "r")
+  if f then f:close(); return true end
+  return false
+end
+
+local function mount_free_space(mount)
+  -- GTNH fork: 磁盘代理方法 type 是 table(带 __call 元方法)而非 function,
+  -- 不能 type()=="function" 判定 —— 直接 pcall 调用并验 number(§8 实证)。
+  local ok_fs, fs = pcall(require, "filesystem")
+  if not ok_fs then return nil end
+  local ok_p, proxy = pcall(fs.get, mount)
+  if not ok_p or type(proxy) ~= "table" then return nil end
+  local ok_t, total = pcall(proxy.spaceTotal)
+  local ok_u, used = pcall(proxy.spaceUsed)
+  if not ok_t or not ok_u or type(total) ~= "number" or type(used) ~= "number" then
+    return nil
+  end
+  return total - used
+end
+
+-- 身份探针: 往候选挂载写唯一文件, 看是否同时出现在 / 下 → 同一底层设备。
+local function is_root_double_mount(mount)
+  local name = "__archive_idprobe.txt"
+  local probe = mount .. "/" .. name
+  local f = io.open(probe, "w")
+  if not f then return false end
+  f:close()
+  local same = file_exists("/" .. name)
+  pcall(os.remove, probe)
+  if same then pcall(os.remove, "/" .. name) end
+  return same
+end
+
+local function find_archive_dir()
+  local fs = require("filesystem")
+  local best, best_free = nil, -1
+  for _, mount in fs.mounts() do
+    if mount and mount ~= "/" then
+      local probe = mount .. "/archive_write_probe.txt"
+      local f = io.open(probe, "w")
+      if f then
+        f:close()
+        os.remove(probe)
+        local deploy = file_exists(mount .. "/agent/agent.lua")
+                    or file_exists(mount .. "/agent.lua")
+        if not deploy and not is_root_double_mount(mount) then
+          local free = mount_free_space(mount) or 0
+          if free > best_free then best, best_free = mount, free end
+        end
+      end
+    end
+  end
+  return best
+end
+
+local function resolve_archive_dir()
+  local function writable(p)
+    local f = io.open(p .. "/archive_write_probe.txt", "w")
+    if f then f:close(); os.remove(p .. "/archive_write_probe.txt"); return true end
+    return false
+  end
+  -- 显式配置优先（config.archive_dir）——优先级高于 data_dir 与自动发现。
+  local explicit
+  do
+    local f = io.open(config_path, "r")
+    if f then
+      local content = f:read("*a")
+      f:close()
+      local ser = require("serialization")
+      local ok, d = pcall(ser.unserialize, content)
+      if ok and type(d) == "table" and type(d.archive_dir) == "string"
+         and d.archive_dir ~= "" then
+        explicit = d.archive_dir
+      end
+    end
+  end
+  if explicit then
+    if writable(explicit) then return explicit end
+    print("[archive] 配置的 archive_dir 不可写: " .. tostring(explicit)
+          .. " → 回退 " .. writable_base)
+    return writable_base
+  end
+  local found = find_archive_dir()
+  if found then
+    print("[archive] 冷归档目录自动发现: " .. found .. "（swap 盘）")
+    return found
+  end
+  print("[archive] 未发现合格 swap 盘（可写/非根/非部署盘/非根盘双挂载）"
+        .. " → 归档留在 " .. writable_base)
+  return writable_base
+end
+
+local archive_dir = resolve_archive_dir()
+
 -- 内存自适应缩放（2026-08-10，真机升级 4MB 后）: 全部内存类默认阈值
 -- 按 totalMemory/2MB 缩放（2MB 基准调校值 × scale）——4MB 机器
 -- scale=2: 阈值翻倍（更大历史/更大响应体/更晚折叠），2MB 机器
@@ -1725,6 +1835,7 @@ return {
   config_path = config_path,
   history_path = history_path,
   sessions_dir = sessions_dir,
+  archive_dir = archive_dir,
   -- 内存自适应缩放系数（totalMemory/2MB）: session.lua/init.lua 硬常量
   -- 同步缩放（MAX_HISTORY/MAX_HISTORY_BYTES/MAX_LOAD_HISTORY 等）
   mem_scale = MEM_SCALE,
@@ -2109,8 +2220,36 @@ end
 -- 跳过半数后丢弃首残行即从完整行开始）。峰值内存 ≈ 文件一半，
 -- 4MB 机器安全（~500KB）。
 local MAX_ARCHIVE_BYTES = 1000000
+
+-- 归档路径解析（2026-09-16: 迁 swap 盘）: 归档进 config.archive_dir,
+-- 文件名保留 <basename(history_path)>.archive.jsonl —— 主会话得
+-- agent_history.txt.archive.jsonl, /resume 会话得
+-- agent_history_<ts>.jsonl.archive.jsonl, 两者都可区分且 grep 仍可按旧
+-- 名定位。**必须统一走本函数**: 真机上同时存在两份归档（主会话 +
+-- resume 会话）, 只改一处会形成"读写分家"——读到的还是主盘旧归档,
+-- 新写的进 swap 盘, 比不迁更隐蔽。
+-- archive_dir 取不到（测试环境/未配置）→ 回退 history_path 原语义。
+local function archive_path()
+  local dir = config_mod.archive_dir
+  if type(dir) ~= "string" or dir == "" then
+    return history_path .. ".archive.jsonl"
+  end
+  local base = history_path:match("([^/]+)$") or history_path
+  return dir .. "/" .. base .. ".archive.jsonl"
+end
+
+-- 归档目录不存在则建（首次写入/换盘后）。失败不抛错——由调用方按
+-- "磁盘问题→跳过归档"处理（compact 主流程不受影响）。
+local function ensure_archive_dir()
+  local dir = config_mod.archive_dir
+  if type(dir) ~= "string" or dir == "" then return end
+  local fs = require("filesystem")
+  local ok, exists = pcall(fs.exists, dir)
+  if ok and not exists then pcall(fs.makeDirectory, dir) end
+end
+
 local function cap_archive()
-  local p = history_path .. ".archive.jsonl"
+  local p = archive_path()
   local f = io.open(p, "r")
   if not f then return end
   local size = f:seek("end") or 0
@@ -2129,7 +2268,8 @@ local function cap_archive()
 end
 local function archive_folded(messages)
   if not messages or #messages == 0 then return end
-  local f = io.open(history_path .. ".archive.jsonl", "a")
+  ensure_archive_dir()
+  local f = io.open(archive_path(), "a")
   if not f then return end
   for _, m in ipairs(messages) do
     local ok_w, werr = pcall(f.write, f, json.encode(m), "\n")
@@ -2625,6 +2765,10 @@ local M = {
   get_sessions_dir = get_sessions_dir,
   cleanup_sessions = cleanup_sessions,
   ensure_archive_space = ensure_archive_space,
+  -- 归档真实路径（2026-09-16 迁 swap 盘后不再等于 history_path..'.archive.jsonl'）
+  -- /relocate 迁移归档时必须用它, 不能再用 src..".archive.jsonl" 推导,
+  -- 否则搬的是主盘旧位置的陈旧文件、真正在用的 swap 归档反而没搬（分家）。
+  archive_path = archive_path,
   set_chat = set_chat,
   current_path = current_path,
   -- 活动会话持久化（重启自动恢复上次会话）——用户可见的切换走 switch_to
@@ -9315,8 +9459,13 @@ local function handle_command(cmd, config, messages)
       local r = copy_file_chunked(src, dst)
       if r == false then failed[#failed + 1] = dst end
       if r ~= nil then moved = moved + 1 end
-      -- 归档同迁（存在才复制；r==nil 表示源不存在，归档也跳过）
-      local r_a = copy_file_chunked(src .. ".archive.jsonl", dst .. ".archive.jsonl")
+      -- 归档同迁（存在才复制；r==nil 表示源不存在，归档也跳过）。
+      -- 2026-09-16: 归档已迁 swap 盘（config.archive_dir），其路径不再等于
+      -- src..".archive.jsonl"。必须问 session 要真实路径, 否则搬的是主盘旧
+      -- 位置的陈旧残留、真正在用的归档没搬 —— 数据看似"已迁移"实则丢失。
+      local real_archive = session_mod.archive_path
+                         and session_mod.archive_path() or (src .. ".archive.jsonl")
+      local r_a = copy_file_chunked(real_archive, dst .. ".archive.jsonl")
       if r_a == false then failed[#failed + 1] = dst .. ".archive.jsonl" end
       if r_a ~= nil then moved = moved + 1 end
     end

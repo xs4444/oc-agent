@@ -369,8 +369,36 @@ end
 -- 跳过半数后丢弃首残行即从完整行开始）。峰值内存 ≈ 文件一半，
 -- 4MB 机器安全（~500KB）。
 local MAX_ARCHIVE_BYTES = 1000000
+
+-- 归档路径解析（2026-09-16: 迁 swap 盘）: 归档进 config.archive_dir,
+-- 文件名保留 <basename(history_path)>.archive.jsonl —— 主会话得
+-- agent_history.txt.archive.jsonl, /resume 会话得
+-- agent_history_<ts>.jsonl.archive.jsonl, 两者都可区分且 grep 仍可按旧
+-- 名定位。**必须统一走本函数**: 真机上同时存在两份归档（主会话 +
+-- resume 会话）, 只改一处会形成"读写分家"——读到的还是主盘旧归档,
+-- 新写的进 swap 盘, 比不迁更隐蔽。
+-- archive_dir 取不到（测试环境/未配置）→ 回退 history_path 原语义。
+local function archive_path()
+  local dir = config_mod.archive_dir
+  if type(dir) ~= "string" or dir == "" then
+    return history_path .. ".archive.jsonl"
+  end
+  local base = history_path:match("([^/]+)$") or history_path
+  return dir .. "/" .. base .. ".archive.jsonl"
+end
+
+-- 归档目录不存在则建（首次写入/换盘后）。失败不抛错——由调用方按
+-- "磁盘问题→跳过归档"处理（compact 主流程不受影响）。
+local function ensure_archive_dir()
+  local dir = config_mod.archive_dir
+  if type(dir) ~= "string" or dir == "" then return end
+  local fs = require("filesystem")
+  local ok, exists = pcall(fs.exists, dir)
+  if ok and not exists then pcall(fs.makeDirectory, dir) end
+end
+
 local function cap_archive()
-  local p = history_path .. ".archive.jsonl"
+  local p = archive_path()
   local f = io.open(p, "r")
   if not f then return end
   local size = f:seek("end") or 0
@@ -389,7 +417,8 @@ local function cap_archive()
 end
 local function archive_folded(messages)
   if not messages or #messages == 0 then return end
-  local f = io.open(history_path .. ".archive.jsonl", "a")
+  ensure_archive_dir()
+  local f = io.open(archive_path(), "a")
   if not f then return end
   for _, m in ipairs(messages) do
     local ok_w, werr = pcall(f.write, f, json.encode(m), "\n")
@@ -885,6 +914,10 @@ local M = {
   get_sessions_dir = get_sessions_dir,
   cleanup_sessions = cleanup_sessions,
   ensure_archive_space = ensure_archive_space,
+  -- 归档真实路径（2026-09-16 迁 swap 盘后不再等于 history_path..'.archive.jsonl'）
+  -- /relocate 迁移归档时必须用它, 不能再用 src..".archive.jsonl" 推导,
+  -- 否则搬的是主盘旧位置的陈旧文件、真正在用的 swap 归档反而没搬（分家）。
+  archive_path = archive_path,
   set_chat = set_chat,
   current_path = current_path,
   -- 活动会话持久化（重启自动恢复上次会话）——用户可见的切换走 switch_to

@@ -1014,8 +1014,13 @@ local function handle_command(cmd, config, messages)
       local r = copy_file_chunked(src, dst)
       if r == false then failed[#failed + 1] = dst end
       if r ~= nil then moved = moved + 1 end
-      -- 归档同迁（存在才复制；r==nil 表示源不存在，归档也跳过）
-      local r_a = copy_file_chunked(src .. ".archive.jsonl", dst .. ".archive.jsonl")
+      -- 归档同迁（存在才复制；r==nil 表示源不存在，归档也跳过）。
+      -- 2026-09-16: 归档已迁 swap 盘（config.archive_dir），其路径不再等于
+      -- src..".archive.jsonl"。必须问 session 要真实路径, 否则搬的是主盘旧
+      -- 位置的陈旧残留、真正在用的归档没搬 —— 数据看似"已迁移"实则丢失。
+      local real_archive = session_mod.archive_path
+                         and session_mod.archive_path() or (src .. ".archive.jsonl")
+      local r_a = copy_file_chunked(real_archive, dst .. ".archive.jsonl")
       if r_a == false then failed[#failed + 1] = dst .. ".archive.jsonl" end
       if r_a ~= nil then moved = moved + 1 end
     end
