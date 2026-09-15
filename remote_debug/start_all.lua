@@ -68,14 +68,30 @@ local V6_PORT = 8100
 -- 自定位: 解析本脚本自身所在目录 (不硬编码路径)。
 -- 换盘后 /home 可能不存在, 而软盘上 start_all.lua 与 remote_host.lua 同目录,
 -- 故须按"脚本在哪, 服务器就在哪"来定位, 而非写死 /home。
--- debug.getinfo(1, "S").source 形如 "@/mnt/3e9/start_all.lua" 或 "@/home/start_all.lua";
--- 去掉前导 "@" 后取目录部分。无目录 (从 cwd 运行) 时返回 "."。
+-- ★ 真机实证陷阱 (2026-09-16): 直觉写法 `debug.getinfo(1,"S").source` 在
+--   OpenOS 上**拿不到本脚本路径**, 恒退化为 "."。两个原因叠加:
+--     1. OpenOS sandbox 把 debug.getinfo 包了一层
+--        (machine.lua: `debug = { getinfo = function(...) ... end }`),
+--        包装函数**加了一帧** → level 1 指向包装函数自身, source 形如
+--        "=machine"/"=bios" (无 "/") → 取目录失败;
+--     2. `bin/lua.lua` 用 `load(buffer, "="..filename)` → chunkname 以 "="
+--        开头, 故真身 source 是 "=/mnt/3e9/start_all.lua" (**无 @ 前缀**),
+--        必须同时剥 "@" 与 "=", 否则目录会带上 "=" 而 fs.exists 永远失败。
+--   修法: 逐级探测 1..4, 取第一个"像本脚本路径"的 source (含 "/" 且 .lua 结尾)。
+--   **本函数只是优化**: find_server() 另有 /home 与挂载扫描兜底, 故即使
+--   此处退化也不会导致找不到守护 (真机已验证挂载扫描能正确命中软盘副本)。
 local function self_dir()
-  local info = debug.getinfo(1, "S")
-  local src = info and info.source or ""
-  src = src:match("^@(.*)$") or src
-  local dir = src:match("^(.*)/[^/]*$")
-  return dir or "."
+  for lvl = 1, 4 do
+    local ok, info = pcall(debug.getinfo, lvl, "S")
+    if ok and type(info) == "table" and type(info.source) == "string" then
+      local s = info.source:match("^[@=](.*)$") or info.source
+      if s:find("/", 1, true) and s:sub(-4) == ".lua" then
+        local d = s:match("^(.*)/[^/]*$")
+        if d and d ~= "" then return d end
+      end
+    end
+  end
+  return "."
 end
 local SELF_DIR = self_dir()
 
