@@ -17,13 +17,15 @@ cancel、auth。设计文档：`docs/REMOTE_PROTOCOL.md`（§8 有 32 条实证�
 
 | 项 | 状态 |
 |---|---|
-| 机器人（modem `84f13777-676d-4c8d-b608-6f5f1346b602`，computer id **`172449b7-7a09-4ef8-9fa9-a9d2856e622c`**） | 在线。**v6 守护（8100）在线**，由 rc 服务在启动时自动拉起。端口 8001 **已退役**（无守护）。★注意：早期文档记的 `491dbf5e-…` 已过期 |
-| 机器人根盘 | ⚠️ **1MB，98% 已用（仅 ~21.5K 可用）**。写文件必须检查返回值（坑 #12） |
-| 机器人 `/home/remote_host.lua` | ✓ 21,752 B（含 `host` 字段），**已落盘但运行中的是旧进程**（`info.host` 仍 nil） |
-| 机器人 `/home/start_all.lua` | 自定位版（不再硬编码 `/home`） |
-| 机器人 `/etc/rc.d/remoted.lua` | ✓ 2110B，rc 服务（`rc.cfg` → `enabled = {"remoted"}`） |
-| 机器人 `/home/.shrc` | ✓ 钩子**已移除**（原文备份 `.shrc.bak_hook`）——它是重复守护放大器，勿写回 |
-| 机器人软盘 `3e9` | `remote_host.lua`(**21,752B, 最新**) + `start_all.lua` + `backup_home/`(77 文件) + `backup_root/`(8 文件)。可用 316.0K |
+| 机器人（modem `84f13777-676d-4c8d-b608-6f5f1346b602`，computer address **`bbd86f12-025f-444f-bbc1-f2b22ee8ebf5`**） | 在线。**v6 守护（8100）在线，开机由 rc 服务自动拉起**（2026-09-16 重启实测：marker 写入于 uptime 2.4s，无需手动干预）。端口 8001 已退役 |
+| ★ `computer.address` **不是稳定身份** | 已观测三次变化：文档记 `491dbf5e…` → 实测 `172449b7…` → 换盘后 `bbd86f12…`。重写 EEPROM/重装即变。**认机器请用 modem 地址**（稳定，即 `remote.connect` 的目标）；`host` 字段即为此设 |
+| ★ **换盘已完成（2026-09-16）** | 新 4MB 盘 `00485c3d-62b1-48f2-b982-b8e8140edafd`，boot 于 `/`（也挂 `/mnt/004`）。**12%→21% 用，可用 3.1MB**（旧盘 99%/19.5K 的"写入必截断"问题消失） |
+| 机器人 `/home/remote_host.lua` | ✓ 21,752 B（含 `host` 字段）。**新版已生效**（`info.host` 返回 `-` = hostname 未设，非 nil） |
+| 机器人 `/home/start_all.lua` | ✓ 12,429 B（自定位版，含 `self_dir` 逐级探测修复） |
+| 机器人 `/etc/rc.d/remoted.lua` | ✓ 2,110 B，rc 服务（`rc.cfg` → `enabled = {"remoted"}` + `example` 保留） |
+| 机器人 `/home/beemaster/` | ✓ 25 文件 / 319,576 B（2026-09-16 从游戏机备份恢复，逐字节校验 25/25 一致，全部编译通过） |
+| 机器人 `/home/.shrc` | ✓ 0 B，钩子**已移除**（它是重复守护放大器，勿写回） |
+| 机器人软盘 `3e9` | `remote_host.lua` 21,752 B + `start_all.lua` 12,429 B + `provision.lua` 10,710 B + `rc.d_remoted.lua` 2,110 B + `backup_home/`(77 文件) + `backup_root/`(8 文件)。可用 297.2K。**软盘 = 便携版被控程序**（可手动运行，不需自启） |
 | 游戏机 `/home/remote_client.lua` | ✓ 24,612 B，**v6-only**（含 `host` 解析与 `who()`） |
 | 游戏机根盘 | 4MB，**82% → 51%**（折叠归档已迁 `/mnt/857`，释放 1,268,170 B） |
 | 游戏机 `/mnt/857` | 4MB，**自动发现的归档盘**（`archive_dir`）：1,699,446 B 用 |
@@ -222,18 +224,18 @@ lua /mnt/<short>/start_all.lua
    并真机验证通过。若日后想要"一条命令装到新盘 + 建自启"，再按需实现
    `provision.lua`（要点：源为软盘同目录；`rc.cfg` 合并；每步回读校验；
    检查 `f:write` 返回值；`fs.rename` 不可用）。
-2. **守护升级未生效**：机器人 `/home/remote_host.lua` 已落盘为
-   21,752 B（含 `host` 字段），但**运行中的仍是旧进程**（`info.host` 仍
-   返回 nil）。**文件已部署 ≠ 已生效**——需重启机器人或重启守护。
-3. **重复守护缺陷**：已由 `ba3fff1` 修复（启动时 `isOpen(PORT)` 自防），
-   但真机曾实测"一次 ping 收 2 条回复"。掉电后当前为单守护；升级生效后
-   应复验一次。
+2. **~~守护升级未生效~~ 已解决**（2026-09-16）：换盘 + `provision.lua` +
+   重启后，新版守护已生效（`info.host` 返回 `-` 而非 nil），自启链实测通过。
+3. **~~重复守护缺陷复验~~ 已复验**：重启后 `exec` 应答**1 条**（单守护），
+   `ba3fff1` 的 `isOpen` 自防 + `start_all` 的 TOCTOU 修复在真机生效。
 4. **`start_rh2.lua`（8101 热升级桥）尚未真机演练**（见 `RESCUE.md`）。
 5. **可选**：`docs/REMOTE_PROTOCOL.md` §3 Phase 3（subagent 9090-9092
    收编进 v6）——用户明确指示跳过（"subagent 协议并未深度验证过"）。
-6. **游戏机 `/home` 清理（待用户授权）**：`sessions/` 1.4MB（活跃会话
-   383KB + 旧 `.txt` 496KB）、我的 `_fix.hex` 36KB、`gist_list.out` 136KB。
-   折叠归档已迁 `/mnt/857`（主盘 82%→51%）。
+6. **游戏机 `/home` 清理（待用户授权）**：`sessions/` 1.4MB、`_fix.hex`
+   36KB、`gist_list.out` 136KB。折叠归档已迁 `/mnt/857`（主盘 82%→51%）。
+7. **旧盘数据**：完整备份在游戏机 `/mnt/857/robot_home_backup/`
+   （61 文件 / 394,827 B）。`beemaster/` 已恢复到新盘；其余（探针脚本、
+   `agent_config.txt` 等）按用户意愿**暂不恢复**。
 
 ## 9. 用户偏好/约定（继承自历史会话）
 
