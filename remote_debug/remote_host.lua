@@ -23,17 +23,54 @@
 --   - 纯文本 + 转义 (JSON 解析有 bug, 坑 #5); payload 内管道转义为 \|
 --   - lua 脚本崩溃 ≠ shell.execute 失败 (坑 #12): exec_done code 只是
 --     shell 层信号, 崩溃行在 out/err 流里
+--
+-- 守护心跳 (2026-09-17, 见下方"守护心跳"段): 本守护在运行期间每 5s 刷新
+--   <BEAT_DIR>/.remoted_beat_<PORT> (内容 = 墙钟 computer.uptime()), 供
+--   start_all.lua 判活。起因是真机实测数小时停机: openPorts 是组件级状态,
+--   进程死亡不清端口, 而旧版启动器用"一次性标记"判活 → 守护中途死亡后再也
+--   起不来 (详见下方段落与 start_all.lua 顶部说明)。
 
 local component = require("component")
 local event = require("event")
 local thread = require("thread")
 local computer = require("computer")
+local fs = require("filesystem")
 
 -- 墙钟辅助 (坑 #1: os.clock 是 CPU 时间)
 local function computer_uptime() return computer.uptime() end
 local function computer_address() return computer.address() end
 local function computer_freeMemory() return computer.freeMemory() end
 local function computer_totalMemory() return computer.totalMemory() end
+
+-- 自定位: 解析本脚本自身所在目录 (不硬编码路径)。
+-- 与 start_all.lua 的 self_dir() **逐字保持一致** —— 心跳目录的候选 2 是
+-- "脚本同目录", 两边若解析出不同目录, 软盘场景下启动器读的心跳和守护写的
+-- 心跳就不是同一个文件, 判活立即失效。
+-- ★ 真机实证陷阱 (2026-09-16): 直觉写法 debug.getinfo(1,"S").source 在
+--   OpenOS 上**拿不到本脚本路径**, 恒退化为 "."。两个原因叠加:
+--     1. OpenOS sandbox 把 debug.getinfo 包了一层
+--        (machine.lua: `debug = { getinfo = function(...) ... end }`),
+--        包装函数**加了一帧** → level 1 指向包装函数自身, source 形如
+--        "=machine"/"=bios" (无 "/") → 取目录失败 (真身在第 2 级);
+--     2. `bin/lua.lua` 用 `load(buffer, "="..filename)` → chunkname 以 "="
+--        开头, 故真身 source 是 "=/mnt/3e9/remote_host.lua" (**无 @ 前缀**),
+--        必须同时剥 "@" 与 "=", 否则目录会带上 "=" 而 fs.exists 永远失败。
+--   修法: 逐级探测 1..4, 取第一个"像本脚本路径"的 source (含 "/" 且 .lua 结尾)。
+--   **本函数只是优化**: resolve_beat_dir() 另有 /home 与挂载扫描兜底。
+local function self_dir()
+  for lvl = 1, 4 do
+    local ok, info = pcall(debug.getinfo, lvl, "S")
+    if ok and type(info) == "table" and type(info.source) == "string" then
+      local s = info.source:match("^[@=](.*)$") or info.source
+      if s:find("/", 1, true) and s:sub(-4) == ".lua" then
+        local d = s:match("^(.*)/[^/]*$")
+        if d and d ~= "" then return d end
+      end
+    end
+  end
+  return "."
+end
+local SELF_DIR = self_dir()
 
 local function find_modem()
   for addr, ctype in pairs(component.list()) do
@@ -51,6 +88,97 @@ if not modemAddr then
 end
 
 local PORT = 8100  -- v6 唯一守护端口 (v5/8001 已退役; 9090/9091/9092 = subagent)
+
+-- ── 守护心跳 (2026-09-17) ────────────────────────────────────────
+-- 为什么需要心跳: OpenComputers 的 modem 端口 openPorts 是**组件级**集合
+--   (NetworkCard.scala:39), 只在电脑断开 / 收到 computer.stopped|started 时
+--   清空 (:136-143 openPorts.clear()) —— **守护进程死亡不清端口**。故
+--   isOpen(PORT) 无法区分"有活守护"与"守护已崩、端口粘住"。
+--   配套的 start_all.lua 原先用"一次性标记文件"判活, 而标记记录的是**本 boot
+--   的 uptime**, 其判据 `stored <= computer.uptime()` 在本 boot 内恒真 ⇒
+--   守护中途死亡后启动器**永久**打印 "marker fresh" 而拒绝重启 (真机实测
+--   停机数小时, 机器人 uptime 163730s 证明它从未重启)。唯一恢复手段是
+--   `lua start_all.lua -- --force`。
+-- 修法: 守护在运行期间**持续刷新心跳文件**, 内容 = 刷新时刻的墙钟
+--   computer.uptime()。启动器据此判断"心跳有多旧" ⇒ 守护活着心跳必然新鲜,
+--   守护死亡心跳停止刷新 ⇒ 最多 BEAT_TTL(=20s) 后被判死并自动重启 (自愈)。
+-- 节流必须用墙钟 computer_uptime() —— 绝不可用 os.clock() (CPU 时间, 本项目
+--   实证过它导致 deadline 永不触发, 因为主循环大部分时间在 event.pull 阻塞,
+--   CPU 时间几乎不增长)。
+-- 注意: 这里的写失败**只告警一次且绝不中断主循环**。磁盘写满 (OpenOS 空间
+--   不足时 f:write 返回 (nil,"not enough space") 而**不抛错**) 是可能发生的,
+--   而"守护因为写不出心跳就自杀"会把小问题放大成全通道死亡 —— 宁可丢掉
+--   判活能力 (退化为下次全靠 --force) 也不能丢掉守护本身。反之 start_all
+--   写不出占位心跳会失去 TOCTOU 保护, 但那边是启动瞬间, 影响面小。
+local BEAT_INTERVAL = 5  -- s, 心跳刷新间隔 (墙钟)
+local beat_warned = false  -- 写失败只在首次告警, 避免刷屏
+
+-- 心跳目录解析: 与 start_all.lua 的 resolve_beat_dir() 保持**完全相同的顺序**
+--   (a) /home → (b) 脚本自身目录 → (c) 任一非根挂载。写探针确认可写性。
+--   两边必须解析到同目录, 否则心跳读写错位 → 判活失效。
+--   二进制模式 "wb": 与全文件其余 io.open 一致 (文本模式按字符读写, 见下方
+--   顶部"二进制安全"注释)。
+local function resolve_beat_dir()
+  local candidates = { "/home", SELF_DIR }
+  for _, dir in ipairs(candidates) do
+    local probe = dir .. "/.remoted_write_probe"
+    local f = io.open(probe, "wb")
+    if f then
+      f:close()
+      os.remove(probe)
+      return dir
+    end
+  end
+  for _, mount in fs.mounts() do
+    if mount and mount ~= "/" then
+      local probe = mount .. "/.remoted_write_probe"
+      local f = io.open(probe, "wb")
+      if f then
+        f:close()
+        os.remove(probe)
+        return mount
+      end
+    end
+  end
+  return "/home"  -- 放弃; write_beat 会告警一次并继续运行
+end
+local BEAT_DIR = resolve_beat_dir()
+
+-- 心跳文件名刻意与旧标记 (start_all.lua v6 旧版写的 .remoted_lock_<port>)
+-- **不同名**: 真机 /home 上还残留旧标记, 同名会被当成"永远新鲜的心跳"从而
+-- 复发同一个永久停机 bug。本文件只写 .remoted_beat_<port>。
+local function beat_path(port)
+  return BEAT_DIR .. "/.remoted_beat_" .. port
+end
+
+-- 写心跳。返回是否成功 (调用方主循环忽略返回值)。
+-- ⚠ io.open 可能返回 nil (目录不可写/空间不足), 必须检查 —— 否则
+--   `f:write` 变成 "attempt to index a nil value" 直接把主循环打崩。
+-- ⚠ f:write 空间不足时返回 (nil,"not enough space") 而**不抛错** (坑 #12),
+--   也必须检查, 否则心跳静默不更新却每次"都算成功"。
+local function write_beat(path)
+  local f = io.open(path, "wb")
+  if not f then
+    if not beat_warned then
+      beat_warned = true
+      print("WARNING: cannot write heartbeat " .. path .. " (判活失效, 守护继续运行)")
+    end
+    return false
+  end
+  local ok_write, werr = f:write(string.format("%.6f", computer_uptime()))
+  f:close()
+  if ok_write == nil then
+    if not beat_warned then
+      beat_warned = true
+      print("WARNING: heartbeat write failed: " .. tostring(werr) .. " (守护继续运行)")
+    end
+    return false
+  end
+  return true
+end
+
+local beat_file = beat_path(PORT)
+
 
 -- ── 单实例自防 (2026-09-15 真机实证) ──────────────────────────────
 -- OpenOS 的 modem "open" 是**幂等**的: 同端口重复 open 不报错, 于是
@@ -460,7 +588,22 @@ if AUTH_TOKEN == "" then
 end
 print("Waiting for commands... (Ctrl+C to stop)")
 
+-- 启动即写一次心跳: 让"刚起来的守护"立刻可被判活 (否则要等第一个
+-- BEAT_INTERVAL 周期, 而 start_all 若与守护几乎同时跑, 会在这 5s 窗口里
+-- 看到"心跳过期"→ 误判并关掉我们刚打开的端口/重复拉起)。
+write_beat(beat_file)
+local last_beat = computer_uptime()
+
 while true do
+  -- 心跳刷新 (墙钟节流 BEAT_INTERVAL=5s)。放在循环最前, 保证即使本周期里
+  -- 有阻塞的 op (exec/read/write 在飞) 也尽量按期更新。
+  -- 用墙钟而非 os.clock: 见上方"守护心跳"段 (os.clock 是 CPU 时间, 主循环
+  -- 大部分时间阻塞在 event.pull, CPU 时间几乎不增长 → 节流永不触发)。
+  local beat_now = computer_uptime()
+  if beat_now - last_beat >= BEAT_INTERVAL then
+    last_beat = beat_now
+    write_beat(beat_file)
+  end
   -- 墙钟: 中止卡死的 write (write_chunk 间隙超时)
   local now = computer_uptime()
   for key, w in pairs(active_writes) do

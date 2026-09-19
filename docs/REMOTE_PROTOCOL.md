@@ -428,3 +428,56 @@ v6 每条回复回显消息 id（§4），客户端按 id 分流——**无 `tru
     （`config.lua` 等）是陈旧副本**——bundle 用 `package.preload`，验证新逻辑
     必须清掉 `package.path` 里遮蔽的拆分源，否则读到旧代码（本轮踩过）。
 
+25. **一次性 marker 会导致"守护死后永久起不来"；守护必须写心跳**（真机实证，2026-09-17）：
+    故障现象：用户在机器人控制台反复执行 `lua /mnt/3e9/start_all.lua`，每次都得到
+    ```
+    start_all: v6=skipped (marker fresh: daemon started this boot) (server=..., marker_dir=/home)
+    ```
+    而 8100 上其实**没有任何活守护**（广播 `v6|..|ping|` 到 8100，18s 收 0 条回复）。
+    三个事实叠加成死锁：
+    - `NetworkCard.scala:39 openPorts` 是**组件级**集合，**只在电脑断开 / `computer.stopped` /
+      `computer.started` 时清空**（`:136-143`）——**进程/线程死亡不清端口**；且 `open` 幂等
+      （`:64`）。故守护死了，`isOpen(8100)` 仍返回 `true`（僵尸端口）。
+    - `start_all` 的 `decide_start()` 把 marker 检查放在端口检查**之前**且无条件 `return false`。
+    - marker 内容 = 本 boot 的 `computer.uptime()`，判据为 `stored <= uptime()` ——
+      同一次启动内**恒真，永不失效**。
+    ⇒ 守护中途死亡后，`start_all` 永久拒绝启动，只能靠 `--force` 强起。
+    真机佐证：机器人 `uptime=163730s`（45.5 小时，**从未重启**），故 marker 一直是"本 boot"。
+
+    **修法（心跳）**：守护主循环每 `BEAT_INTERVAL=5s`（**墙钟** `computer.uptime()` 节流，
+    禁用 `os.clock`）把 uptime 覆写进 `<BEAT_DIR>/.remoted_beat_<PORT>`，启动时另立即写一次；
+    `start_all` 改按"心跳有多旧"判活（`BEAT_TTL=20s`，容 4 次丢失）。心跳过期而 `isOpen` 仍
+    true 时**必须先 `close(port)` 清僵尸端口再启动**——否则新守护的 `isOpen` 单实例自防会
+    打印 "another instance is running" 并 return，把"心跳过期 + 端口粘住"变成**新的**永久停机。
+    心跳文件名刻意与旧 `.remoted_lock_<port>` 不同名，新代码零引用旧文件。
+
+    ★ **跨 boot 残留必须显式判负**：判据要写 `beat and beat <= now and (now - beat) <= BEAT_TTL`。
+    若只写 `now - beat <= BEAT_TTL`，电脑重启后 uptime 归零而残留心跳记的是**上次启动的较大
+    uptime** → `now - beat` 为**负数** → 恒真 → 永久误判"守护活着"，**复现同一类停机**。
+    负数一律视为过期（守护不可能来自未来）。
+
+    ★ **禁止在生产 modem 上调无参 `close()`**（本次事故，教训）：`NetworkCard.scala:74-77`
+    明写 `if (args.count == 0) { openPorts.clear() }` —— 无参 = 清空**全部**端口。本次为验证
+    "僵尸端口能否清理"，在活的生产 modem 上跑了无参 `close()`，把正在服务的 8100 一起关掉：
+    守护线程仍活着但收不到任何帧 → 表现为掉线，且 `open` 只在启动时调用一次（不会自愈）。
+    恢复：`reboot`（`computer.started` 会清空 openPorts，守护重新 open）或重跑 `remote_host.lua`。
+    要测端口语义，只在**一次性端口**上测，或直接读源码。干净验证：`close(9997)` → 只关 9997，
+    8100 不受影响；无参 `close()` → 8100 也被关。
+
+26. **`debug.getinfo` 在 OpenOS 上取不到自身路径**（真机实证，2026-09-16）：
+    直觉写法 `debug.getinfo(1,"S").source` **恒返回包装函数的信息**，取目录得 `"."`。两个原因叠加：
+    - OpenOS sandbox 把 `debug.getinfo` 包了一层（`machine.lua` 的 `debug = { getinfo = function(...) ... end }`），
+      包装函数**自身占一帧** → level 1 指向它，source 形如 `=machine`（无 `/`）。真机实证：
+      `L1==machine  L2==/mnt/857/sd3.lua  L3==[C]  L4==machine`。
+    - `bin/lua.lua` 用 `load(buffer, "="..filename)` 加载脚本 → source 是 `=/mnt/3e9/x.lua`，
+      **不带 `@` 前缀而是带 `=`**。只剥 `@` 会得到 `=/mnt/3e9` 这种带 `=` 的目录，`fs.exists` 永远失败。
+    修法：逐级探测 level 1..4，取第一个"像本脚本路径"的 source（含 `/` 且以 `.lua` 结尾），
+    并**同时剥 `@` 与 `=`**。`remote_host.lua` / `start_all.lua` 的 `self_dir()` 均用此实现。
+
+27. **OpenOS 的 `f:write` 与 `io.open` 失败不抛错，必须查返回值**（坑 #12 补充）：
+    容量不足时 `f:write` 返回 `(nil,"not enough space")` **不抛错** → 静默截断。心跳/标记这类
+    周期性小写入尤其危险：`io.open` 返回 nil 时直接 `f:write` 会 "attempt to index a nil value"
+    **崩掉守护主循环**。故两处都要判：`local f = io.open(...)` 为 nil → 告警一次并 return；
+    `f:write(...) == nil` → 告警一次并 return。**失败绝不中断主循环**（心跳写不出只应丢失判活能力，
+    不该让守护死掉）。告警用 once 标志位避免刷屏。
+
