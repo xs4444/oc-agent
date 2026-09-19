@@ -276,11 +276,27 @@ end
 -- 启动 v6 守护为 detached 线程, pcall 包裹。
 -- 幂等性: 心跳文件 (判活 + TOCTOU 占位) + 僵尸端口清理 (跨进程安全)。
 local function start_daemon(port, force)
-  -- 注册表命中 (本进程已启动) → 跳过
-  if _G.__remoted_threads.v6 then
+  -- ★ 注册表**不能**作为跳过的唯一依据 (2026-09-17 真机实证, 同一类永久阻塞):
+  --   `_G` 在 OpenOS 上**跨进程存活** —— 实测 exec 子进程能读到守护进程设的
+  --   `_G.__remoted_threads.v6`(非 nil), 而在守护进程内用 lua op 反而读到 nil,
+  --   证明该表挂在共享的 _G 上。且此表**非弱引用**, 守护线程退出/死亡后句柄
+  --   仍留在表里 → 若仅凭 "registry 命中" 就 return, 守护死后**永久起不来**
+  --   (与旧 marker 缺陷完全同型, 且它在 decide_start **之前**短路, 心跳修复
+  --   也拦不住)。agent 经 exec 重启守护的路径正是踩这个。
+  --   故: **心跳是唯一权威判活信号**(跨进程、会过期); registry 降级为
+  --   "本进程起过"的提示, 仅在心跳新鲜(即确有活守护)时用它省一次判断。
+  --   registry 仍需在启动后写入 (rc.d_remoted.lua 的 stop() 靠它 kill)。
+  local beat = read_beat(port)
+  local now = computer.uptime()
+  local alive = (beat and beat <= now and (now - beat) <= BEAT_TTL) and true or false
+  if _G.__remoted_threads.v6 and alive then
     return "skipped (registry: already started this process)"
   end
-  -- 幂等性守卫
+  if not alive then
+    -- 陈旧句柄: 显式清掉 (指向已死线程; 留着会误导 rc 的 stop() 且易复发)
+    _G.__remoted_threads.v6 = nil
+  end
+  -- 幂等性守卫 (权威: 心跳 + 僵尸端口)
   local do_start, reason = decide_start(port, force)
   if not do_start then
     return "skipped (" .. reason .. ")"

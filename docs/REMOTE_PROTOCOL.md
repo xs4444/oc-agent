@@ -481,3 +481,18 @@ v6 每条回复回显消息 id（§4），客户端按 id 分流——**无 `tru
     `f:write(...) == nil` → 告警一次并 return。**失败绝不中断主循环**（心跳写不出只应丢失判活能力，
     不该让守护死掉）。告警用 once 标志位避免刷屏。
 
+28. **`_G` 在 OpenOS 上跨进程存活 → 用 `_G` 表做"已启动"判据会永久阻塞**（真机实证，2026-09-17）：
+    为验证心跳修复，我在守护进程内用 lua op 设全局，再从**另一个 exec 进程**读取：
+    - `exec` 子进程读到 `_G.__remoted_threads.v6` = `table: 000002074b831870`（**非 nil**）
+    - 而同一个变量在守护进程内用 lua op 读反而是 `nil`
+    ⇒ **`_G` 是跨进程共享的**（OpenOS 进程为协程，共享 Lua state），且 `__remoted_threads`
+    是普通表（**非弱引用**）⇒ 守护线程死亡后句柄仍留在表里。
+    `start_all.lua` 的 `start_daemon()` 原先第一句就是 `if _G.__remoted_threads.v6 then
+    return "skipped (registry: already started this process)"` —— 它在 `decide_start()`
+    **之前**短路，于是**心跳修复也拦不住它**：守护一死，任何进程（尤其 agent 经 `exec`
+    重启守护的路径）再跑 `start_all` 都会被这个陈旧句柄永久挡住，且理由是"已启动"（误导）。
+    **修法**：**心跳是唯一权威判活信号**（跨进程 + 会过期）；registry 降级为提示，只在
+    心跳新鲜（确证有活守护）时才用它省一次判断；心跳过期时**显式清掉陈旧句柄**再继续。
+    真机验证：设陈旧句柄（已死的协程）+ 心跳改旧 600s → 新版输出
+    `start_all: v6=started (heartbeat stale (601s): daemon dead, restarting)`（旧版此处恒 `skipped (registry)`）。
+
