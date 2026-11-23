@@ -132,11 +132,34 @@ T8 write+read 大（50KB）、T9 delete、T10 offline、T11 cancel）。以下�
     `v6|id|write_done|ok|remote: <n> bytes written to <path>`；缺口/超时 →
     删临时文件 + `v6|id|write_done|err|write aborted (incomplete)`
   - `delete|<path>` → `v6|id|delete|ok|remote: deleted <path>`
-  - `cancel|<id>` → 服务器杀掉指定 id 的 exec 线程（thread.kill）+ 清理
-    临时文件，回 `v6|<id>|cancel|ok|cancelled`（对照 ssh `signal` 通道
-    请求 + `exit-signal` 帧，`session.c:2350`——Phase 1 无 cancel，超时
-    的 exec 会占住机器人单核继续跑）
+  - `cancel|<id>` → 服务器杀掉指定 id 的 exec **及其全部子进程** + 清理
+    临时文件，回 `v6|<id>|cancel_ok|ok|cancelled (killed N procs)`
+    （对照 ssh `signal` 通道请求 + `exit-signal` 帧，`session.c:2350`——
+    Phase 1 无 cancel，超时的 exec 会占住机器人单核继续跑）
+    - ★ **2026-11-24 修正**：早期实现只 `thread.kill()`，而它**只把 Lua
+      协程标记为 dead，`shell.execute` 启动的子进程完全不受影响**。
+      ocvm 实测 `sleep 5`：kill 前进程数 5 → kill 后仍 5 → 6 秒后仍 5。
+      后果是 cancel 后 wget/install 继续吃 CPU 和内存（机器人只有 1MB），
+      且子进程 stdout 写到已被删除的临时文件（fd 还开着，写入丢失）。
+      修法：exec 启动前拍进程快照，cancel 时 close 掉「快照之后新增的」
+      进程（`process.internal.close`）。**顺序要紧：先杀子进程，再杀协程。**
+    - ★ 回复 op 用 `cancel_ok`/`cancel_err` 而非 `cancel`：后者会被守护
+      自己的广播回环收到并当成新请求，`target_id` 变成上一条错误消息 →
+      无限递归（实测日志里 `no running op err\|no running op err\\\|...`
+      指数增长）。与 `hw` → `hw_ok`/`hw_err` 同一模式。
 - **并发上限**：同时 4 个文件传输（1MB RAM 约束）。
+- **并发 exec 实测（2026-11-24，ocvm）**：`MAX_EXECS=4` 是**真并发**，不是排队。
+  - 4 路 `shell.execute("sleep 2")` 总耗时 **2.51s**（串行会是 8s+）
+  - 第 5 个被拒：`v6|<id>|exec_done|err|busy (max 4 concurrent execs)`
+  - 槽位释放后可再跑（`T3:true out=AFTER_CLEAN`）
+  - 原理：`thread.create` 是协作式（`thread.lua:157-191`，唯一让出点是
+    `event.pull`），而 `shell.execute` 内部走 `process.internal.continue`
+    （`sh.lua:163-192`），子进程运行时 `coroutine.yield` 让出 → 其他线程能跑。
+  - **前提**：命令必须会让出（`sleep`/`wget`/IO 都行）。纯计算死循环会卡死
+    整个 VM，因为协作式调度没有抢占。
+  - **不需要 `:detach()`**（实测）：detach 与不 detach，父进程退出后线程都
+    继续跑完，行为无差异。handle 也不泄漏（`thread.lua:264 mt.close()` 会
+    `process.removeHandle`；实测 5 线程后 handles 恒为 1）。
 - **auth（v6.1）**：连接后首条 `v6|0|auth|<token>`；token 存服务器文件头部
   常量（空=关闭，启动时打印告警）。当前协议零认证——modem 覆盖范围内任何
   机器都能发 exec，v6.1 前按可信域使用。
