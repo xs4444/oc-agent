@@ -1,0 +1,14 @@
+diff --git a/components/computer.cpp b/components/computer.cpp
+index e58aa80..347132c 100644
+--- a/components/computer.cpp
++++ b/components/computer.cpp
+@@ -734,7 +734,8 @@ size_t Computer::freeMemory()
+ 
+ int Computer::crash(lua_State* lua)
+ {
+-  client()->appendCrashText(lua_tostring(lua, -1));
++  const char* crashText = lua_tostring(lua, -1);
++  client()->appendCrashText(crashText ? crashText : "(no crash message)");
+   luaL_traceback(lua, lua, nullptr, 1);
+   if (lua_type(lua, -1) == LUA_TSTRING)
+   {

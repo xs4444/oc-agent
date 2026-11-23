@@ -284,6 +284,72 @@ reboot
 10. **`_G` 跨进程存活的更广影响未穷尽**：本轮已修 `start_all` 的 registry 用法，
     但其它用 `_G` 做状态的地方（如 `tui` 的 `STATE`、`remote_host` 的
     `running_exec`）是否受同类影响**未审计**。
+11. **★ 方向调整（2026-11-24，用户决定）**：**远控优先**。用户判断
+    "agent.lua 的 agent 功能受限于 4MB 内存/硬盘，很难发挥；远控才是真实可用的"。
+    后续开发调试**走 ocvm 模拟器**（见 §12），不再依赖真机。
+    待办：给 `remote_client.lua` 加**结构化硬件 API**（`robot_move`/`component_invoke`
+    等一等工具）+ **会话保持**（同一 VM 连续执行）+ **主机发现**（广播扫描）。
+
+## 12. ocvm 模拟器环境（2026-11-24 修复并验证）
+
+### 12.1 位置与启动
+
+- **必须在 `~/oc-test/ocvm` 原地运行**（二进制依赖 `/proc/self/exe` 解析
+  `system/loot/openos` 路径）。
+- 启动：`cd ~/oc-test/ocvm && ./ocvm <env_name>`（env_name 是目录名，如 `tmp_dev`）。
+- **不要用 tmux**（沙箱下 fork 失败）；用后台任务或 pty 驱动。
+
+### 12.2 两个必修 bug（否则 boot 必崩）
+
+| # | 问题 | 修复 |
+|---|---|---|
+| 1 | `Computer::crash()` 里 `lua_tostring()` 返回 `nullptr` 直接传给 `std::string` → 抛 `std::logic_error`，被误报成 `std::bad_alloc` → **kernel panic + RSS 涨到 50-60GB** | `patches/ocvm-crash-null-fix.patch`（已应用并重编译） |
+| 2 | `system.timeout = 5` 太小，OpenOS boot 时 `bios:46` 的 `component.list("filesystem")` 循环（纯 C++ 调用不 yield）超时 | `client.cfg` 改 `timeout = 120` |
+
+**症状对照**：`[string "machine.lua"]:1085: std::bad_alloc` + `kernel panic: too long without yielding`。
+
+### 12.3 驱动方式（`tools/ocvm_drive.py`）
+
+ocvm 用 **raw tty** 读写 stdin/stdout，没有 socket 接口。自动化必须用 pty，且：
+
+1. **必须设 pty 窗口大小**（`TIOCSWINSZ` 50×160），否则 GPU 报
+   `unsupported resolution` 直接 panic；
+2. **必须逐字符发送**（间隔 50ms），否则键盘驱动把 `install` 拆成 `i n s t a l l`；
+3. **回车发 `\r`** 不是 `\n`。
+
+```bash
+python3 tools/ocvm_drive.py tmp_dev "ls /lib"
+python3 tools/ocvm_drive.py tmp_dev "install" "Y"   # 装 OpenOS（自动回 Y）
+```
+
+### 12.4 多实例组网（已验证 PASS）
+
+ocvm 的 modem 走 **TCP `127.0.0.1:56000`**：第一个实例连不上就自己起 server，
+后续实例自动连上 → **天然支持多实例组网**，可完整模拟"游戏机 ↔ 机器人"。
+
+```bash
+python3 tools/ocvm_net_test.py    # 双实例 modem 互通测试
+```
+
+实测输出：`A_LISTENING` → `A_GOT:HELLO_FROM_B` → **PASS**。
+
+**注意**：
+- 新实例的盘是空的，需先 `install` 装 OpenOS；或直接 `cp -r tmp_dev tmp_netA` 复用。
+- OpenOS 的 `lua` **不支持 `-e`**，必须写 `.lua` 文件再 `lua /xxx.lua`。
+- `Component::make_address()` 用 `srand(time(nullptr))`，**同一秒启动的实例会生成相同地址**——
+  但 modem 广播不依赖地址唯一性，实测无影响。
+
+### 12.5 参考库（`repos/`，浅克隆，不入版本控制）
+
+| 仓库 | 价值 |
+|---|---|
+| `OpenPrograms_Plan9k/plan9k-ssh/` | **220 行**的 ssh 实现（sshd/session/client）。值得抄：每连接一进程、PTY 管道、挑战响应认证、`string.pack("B",type)..payload` 帧格式 |
+| `CoffeeLink_OC-Sockets/` | modem 的 socket 语义封装（server/client/accept/recv） |
+| `cyb0124_OCRemote/` | **外部服务器决策 + 游戏内只执行**的架构（与 v6 同构），Rust 服务端 |
+
+**结论**：v6 在协议层已超过这些项目（消息 ID 多路复用、流式 exec、分块传输、cancel），
+但**所有项目都停在"远程 shell"层**，没有一个提供结构化硬件 API / 会话保持 / 多机编排——
+这正是远控优先要补的三件事。
 
 ## 9. 本轮工作（2026-09-17 ~ 09-20，心跳修复 → BeeMasterXXL 部署）
 
