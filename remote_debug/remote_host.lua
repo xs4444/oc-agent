@@ -643,15 +643,20 @@ end
 
 local function handle_delete(sender, id, payload)
   local path = unescape(payload or "")
-  local ok, err = pcall(function()
+  -- fs.remove 对不存在的文件**返回 false 而不抛异常**（OpenOS 组件方法语义），
+  -- 所以不能只看 pcall 的 ok —— 必须同时检查返回值，否则删不存在的文件
+  -- 会误报成功（2026-11-24 ocvm 实测：OP_delete_err 期望失败却返回 ok=true）。
+  local ok, removed, rerr = pcall(function()
     local fs = require("filesystem")
     local remove = fs.remove or fs.delete
-    remove(path)
+    return remove(path)
   end)
-  if ok then
-    send_reply(sender, string.format("v6|%s|delete|ok|remote: deleted %s", id, escape(path)))
+  if ok and removed then
+    send_reply(sender, string.format("v6|%s|delete_ok|ok|remote: deleted %s", id, escape(path)))
   else
-    send_reply(sender, string.format("v6|%s|delete|err|cannot delete %s: %s", id, escape(path), escape(tostring(err))))
+    local reason = ok and (rerr or "file not found") or tostring(removed)
+    send_reply(sender, string.format("v6|%s|delete_err|err|cannot delete %s: %s",
+      id, escape(path), escape(tostring(reason))))
   end
 end
 
@@ -774,10 +779,19 @@ while true do
       -- 用 op 白名单比 sender 地址判断更可靠：ocvm 里同秒启动的实例
       -- 可能生成相同 modem 地址（srand(time)），地址比较会误伤。
       -- 只列"服务端才会发出"的 op；info/auth/ping/exec 等是请求 op，不能列。
+      -- 只列"服务端才会发出"的 op。请求 op（ping/info/exec/hw/read/write/
+      -- write_chunk/delete/cancel/auth）绝不能列，否则请求被静默丢弃。
+      -- ★ 2026-11-24 审计：此前漏了 file_done / write_start / delete，
+      --   它们会被自己的广播回环收到 → 当成新请求 → 回 "unknown op" → 再收到
+      --   → 无限递归。delete 与请求 op 同名，故回复改用 delete_ok/delete_err。
       local REPLY_OPS = {
-        pong = true, hw_ok = true, hw_err = true, exec_done = true, exec_chunk = true,
-        file_chunk = true, read_done = true, write_done = true,
-        delete_done = true, boot = true, cancel_ok = true, cancel_err = true,
+        pong = true, info_ok = true, hw_ok = true, hw_err = true,
+        exec_done = true, exec_chunk = true,
+        file_chunk = true, file_done = true,
+        read_done = true, write_start = true, write_done = true,
+        delete_ok = true, delete_err = true,
+        cancel_ok = true, cancel_err = true,
+        boot = true,
       }
       if REPLY_OPS[op] then
         op = nil
@@ -800,7 +814,7 @@ while true do
       elseif op == "ping" then
         send_reply(sender, string.format("v6|%s|pong|ok", id))
       elseif op == "info" then
-        send_reply(sender, string.format("v6|%s|info|ok|%s", id, get_info_payload()))
+        send_reply(sender, string.format("v6|%s|info_ok|ok|%s", id, get_info_payload()))
       elseif op == "exec" then
         handle_exec(sender, id, payload)
       elseif op == "hw" then

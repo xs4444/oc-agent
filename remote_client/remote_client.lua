@@ -409,7 +409,8 @@ function M_h:info()
   if not ok then
     return { ok = false, err = "send failed: " .. tostring(err) }
   end
-  local frame = v6_wait(self, id, self.ping_timeout, "info")
+  -- 服务端回 info_ok（与请求 op "info" 区分，避免广播回环）
+  local frame = v6_wait(self, id, self.ping_timeout, "info_ok")
   if not frame then
     self._alive = false
     return offline_result(self.ping_timeout, peer_tag(self))
@@ -580,11 +581,12 @@ function M_h:delete(path, timeout)
   if not ok then
     return { ok = false, err = "send failed: " .. tostring(err) }
   end
-  local frame = v6_wait(self, id, timeout or 15, "delete")
+  -- 服务端回 delete_ok / delete_err（与请求 op "delete" 区分，避免广播回环）
+  local frame = v6_wait(self, id, timeout or 15, "delete_ok")
   if not frame then
     return resolve_timeout(self, "delete", timeout or 15, nil)
   end
-  if frame.status ~= "ok" then
+  if frame.op == "delete_err" or frame.status ~= "ok" then
     return { ok = false, err = frame.payload }
   end
   return { ok = true }
