@@ -1,0 +1,91 @@
+diff --git a/components/component.cpp b/components/component.cpp
+index a3e65a9..eb52fdf 100644
+--- a/components/component.cpp
++++ b/components/component.cpp
+@@ -1,4 +1,5 @@
+ #include "component.h"
++#include <unistd.h>
+ #include "model/client.h"
+ #include "model/log.h"
+ 
+@@ -61,7 +62,12 @@ string Component::make_address()
+   static bool rand_initialized = false;
+   if (!rand_initialized)
+   {
+-    srand(time(nullptr));
++    // 用 pid 混入种子: 只用 time(nullptr) 时, 同一秒启动的多个 ocvm 实例
++    // 会生成**完全相同**的组件地址序列 (实测两个实例的 modem 地址都是
++    // f37423ab-8c3d-359f-a0e6-a0ef8820a351)。这会让"过滤自己发的包"
++    // (对齐上游 WakeMessageAware.scala:36) 误伤 —— 实例 A 把实例 B 的
++    // 广播当成自己的包滤掉, 主机发现直接失效。
++    srand(static_cast<unsigned>(time(nullptr)) ^ static_cast<unsigned>(getpid()));
+     rand_initialized = true;
+   }
+ 
+diff --git a/components/modem.cpp b/components/modem.cpp
+index f1ba403..9528ee0 100644
+--- a/components/modem.cpp
++++ b/components/modem.cpp
+@@ -297,7 +297,7 @@ RunState Modem::update()
+       continue;
+     }
+ 
+-    if (!isApplicable(port, has_target ? &recv_address : nullptr))
++    if (!isApplicable(port, has_target ? &recv_address : nullptr, send_address))
+     {
+       continue;
+     }
+@@ -364,13 +364,39 @@ RunState Modem::update()
+   return RunState::Continue;
+ }
+ 
+-bool Modem::isApplicable(int port, vector<char>* target)
++bool Modem::isApplicable(int port, vector<char>* target, const vector<char>& source)
+ {
+   if (_ports.find(port) == _ports.end())
+   {
+     return false;
+   }
+ 
++  // 对齐上游 OpenComputers: 不接收自己发出的包。
++  // 上游见 WakeMessageAware.scala:36
++  //   if (packet.source != node.address && Option(packet.destination).forall(_ == node.address))
++  // ocvm 原先漏了这个过滤, 导致 modem.broadcast 的消息被发送方自己也收到
++  // → 守护收到自己的回复帧 → 当成新请求 → 回 "unknown op" → 无限递归
++  // (实测 143 条 pong|err|unknown op 刷爆日志)。
++  {
++    const string& self = address();
++    if (self.size() == source.size())
++    {
++      bool same = true;
++      for (size_t i = 0; i < self.size(); i++)
++      {
++        if (self.at(i) != source.at(i))
++        {
++          same = false;
++          break;
++        }
++      }
++      if (same)
++      {
++        return false;
++      }
++    }
++  }
++
+   if (target)
+   {
+     string addr = address();
+diff --git a/components/modem.h b/components/modem.h
+index 06e8c94..369a251 100644
+--- a/components/modem.h
++++ b/components/modem.h
+@@ -40,7 +40,7 @@ protected:
+   bool onInitialize() override;
+   RunState update() override;
+   int tryPack(lua_State* lua, const vector<char>* pAddr, int port, vector<char>* pOut) const;
+-  bool isApplicable(int port, vector<char>* target);
++  bool isApplicable(int port, vector<char>* target, const vector<char>& source);
+ 
+   unique_ptr<ModemDriver> _modem;
+   size_t _maxPacketSize;

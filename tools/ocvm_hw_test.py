@@ -73,6 +73,48 @@ print("ALL_DONE")
 """
 
 
+def fresh_instance(src_env, dst_env):
+    """复制实例，并让**通信相关组件**（modem/screen/keyboard）重新生成地址。
+
+    为什么必须做（2026-11-24 实测）：ocvm 的 Component::initialize
+    (component.cpp:29-35) 在配置里 address 为空时会把随机生成的地址**写回
+    配置树**，退出时持久化到实例的 client.cfg。于是从同一模板复制出的实例
+    会继承**相同的组件地址**（实测所有实例的 modem 都是
+    f37423ab-8c3d-359f-a0e6-a0ef8820a351）。
+
+    地址相同会让「过滤自己发的包」（对齐上游 WakeMessageAware.scala:36）
+    误伤 —— 实例 A 把实例 B 的广播当成自己的包滤掉，主机发现直接失效。
+
+    ★ 只清 modem/screen/keyboard，**绝不清 filesystem**：
+      filesystem 的地址就是它在实例目录下的**子目录名**，清了之后 ocvm 会
+      新建一个空盘，找不到 OpenOS → 退回只读 loot（实测表现为
+      "Note: Your home directory is readonly"，且 /home 下写不了文件）。
+      data 文件（boot 地址）同理不能动。
+    """
+    dst = os.path.join(VM_DIR, dst_env)
+    if os.path.isdir(dst):
+        shutil.rmtree(dst)
+    shutil.copytree(os.path.join(VM_DIR, src_env), dst)
+    cfg = os.path.join(dst, "client.cfg")
+    if not os.path.isfile(cfg):
+        return dst
+    RESET_TYPES = {"modem", "screen", "keyboard"}
+    with open(cfg) as f:
+        lines = f.readlines()
+    out = []
+    for line in lines:
+        m = re.match(r'(\s*\{")([a-z_]+)(",)"[0-9a-f-]{36}"(.*)$', line)
+        if m and m.group(2) in RESET_TYPES:
+            head, ctype, mid, tail = m.groups()
+            line = f'{head}{ctype}{mid}nil{tail}'
+            if ctype == "keyboard":
+                line = re.sub(r',"[0-9a-f-]{36}"', ',nil', line)
+        out.append(line)
+    with open(cfg, "w") as f:
+        f.writelines(out)
+    return dst
+
+
 def find_hdd(env_name):
     base = os.path.join(VM_DIR, env_name)
     best, best_n = None, 0
@@ -138,10 +180,7 @@ class Ocvm:
 
 def main():
     for name in ("tmp_hwA", "tmp_hwB"):
-        p = os.path.join(VM_DIR, name)
-        if os.path.isdir(p):
-            shutil.rmtree(p)
-        shutil.copytree(os.path.join(VM_DIR, "tmp_dev"), p)
+        fresh_instance("tmp_dev", name)
 
     hdd_a = find_hdd("tmp_hwA")
     hdd_b = find_hdd("tmp_hwB")
