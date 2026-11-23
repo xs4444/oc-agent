@@ -598,11 +598,12 @@ function M_h:cancel(target_id, timeout)
   if not ok then
     return { ok = false, err = "send failed: " .. tostring(err) }
   end
-  local frame = v6_wait(self, id, timeout or self.ping_timeout, "cancel")
+  -- 服务端回 cancel_ok / cancel_err（与请求 op "cancel" 区分，避免广播回环）
+  local frame = v6_wait(self, id, timeout or self.ping_timeout, "cancel_ok")
   if not frame then
     return resolve_timeout(self, "cancel", timeout or self.ping_timeout, nil)
   end
-  if frame.status ~= "ok" then
+  if frame.op == "cancel_err" or frame.status ~= "ok" then
     return { ok = false, err = frame.payload }
   end
   return { ok = true, cancelled = target_id }

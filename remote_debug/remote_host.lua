@@ -35,6 +35,7 @@ local event = require("event")
 local thread = require("thread")
 local computer = require("computer")
 local fs = require("filesystem")
+local process = require("process")
 
 -- 墙钟辅助 (坑 #1: os.clock 是 CPU 时间)
 local function computer_uptime() return computer.uptime() end
@@ -452,6 +453,41 @@ local function handle_hw(sender, id, payload)
   send_reply(sender, string.format("v6|%s|hw_ok|ok|%s", id, hw_encode_result(r1, r2, r3)))
 end
 
+-- 杀掉某个 exec 派生出的所有子进程。
+--
+-- 为什么需要（2026-11-24 ocvm 实测）：`thread.kill()` 只把 Lua 协程标记为
+-- dead，**shell.execute 启动的子进程完全不受影响**。实测 `sleep 5`：
+--   kill 前进程数 5 → kill 后仍是 5 → 6 秒后仍是 5（子进程跑完才消失）
+-- 后果：cancel 后 wget/install/sleep 继续吃 CPU 和内存（机器人只有 1MB），
+-- 且它们的 stdout 写到已被 cleanup_file 删除的临时文件（fd 还开着，写入丢失）。
+--
+-- 做法：exec 启动前拍进程快照，cancel 时把「快照之后新增的」进程 close 掉。
+-- 用快照差集而不是按 path 匹配，因为 path 可能是 "function: 0x..." 这种
+-- 匿名值，无法可靠识别归属。
+local function snapshot_procs()
+  local snap = {}
+  for th in pairs(process.list) do
+    snap[th] = true
+  end
+  return snap
+end
+
+local function kill_new_procs(snap)
+  local killed = 0
+  for th, p in pairs(process.list) do
+    if not snap[th] then
+      -- process.internal.close 对已死线程会 `process.info(thread).data` 取到 nil
+      -- 而报 "attempt to index a nil value"（实测），先判活。
+      local info = process.info(th)
+      if info and info.data then
+        pcall(process.internal.close, th)
+        killed = killed + 1
+      end
+    end
+  end
+  return killed
+end
+
 -- exec: 工作线程跑 shell.execute (阻塞式), 完成后流式回传 out/err 两块
 local function handle_exec(sender, id, payload)
   local cmd = unescape(payload or "")
@@ -471,6 +507,8 @@ local function handle_exec(sender, id, payload)
   local entry = { outpath = outpath, errpath = errpath }
   running_exec[key] = entry
   local t = thread.create(function()
+    -- 快照必须在 shell.execute 之前拍（此时子进程还没创建）
+    entry.procsnap = snapshot_procs()
     local ok, res = pcall(function()
       local shell = require("shell")
       -- 真流分离 (2> 单独重定向 stderr; OpenOS sh 支持, full_sh.lua:42)
@@ -623,12 +661,19 @@ local function handle_cancel(sender, id, payload)
   local r = running_exec[sender .. ":" .. target_id]
   if r then
     running_exec[sender .. ":" .. target_id] = nil
+    -- 顺序要紧：先杀子进程，再杀协程。
+    -- 反过来的话协程死了但 shell.execute 的子进程还活着（实测 sleep 5 在
+    -- kill 后继续跑满 5 秒），且它们的 stdout 指向即将被删的临时文件。
+    local killed = 0
+    if r.procsnap then
+      killed = kill_new_procs(r.procsnap)
+    end
     pcall(r.thread.kill, r.thread)
     cleanup_file(r.outpath)
     cleanup_file(r.errpath)
     -- exec 侧终帧 (客户端 exec 收集器等待它, 不必干等超时)
     send_reply(sender, string.format("v6|%s|exec_done|err|cancelled", target_id))
-    send_reply(sender, string.format("v6|%s|cancel|ok|cancelled", id))
+    send_reply(sender, string.format("v6|%s|cancel_ok|ok|cancelled (killed %d procs)", id, killed))
     return
   end
   -- 也可能是被客户端放弃的**文件传输**。原先只认 exec, 于是传输槽位只能等
@@ -639,10 +684,10 @@ local function handle_cancel(sender, id, payload)
   if w then
     -- 复用统一的中止路径: 清 active_writes + 删临时文件 + 发 write_done(err)
     abort_write(wkey, w, "cancelled")
-    send_reply(sender, string.format("v6|%s|cancel|ok|cancelled", id))
+    send_reply(sender, string.format("v6|%s|cancel_ok|ok|cancelled", id))
     return
   end
-  send_reply(sender, string.format("v6|%s|cancel|err|no running op %s", id, escape(target_id)))
+  send_reply(sender, string.format("v6|%s|cancel_err|err|no running op %s", id, escape(target_id)))
 end
 
 -- 主机名: 用 OpenOS **原生**机制 (/etc/hostname), 不自造文件。
@@ -732,7 +777,7 @@ while true do
       local REPLY_OPS = {
         pong = true, hw_ok = true, hw_err = true, exec_done = true, exec_chunk = true,
         file_chunk = true, read_done = true, write_done = true,
-        delete_done = true, boot = true,
+        delete_done = true, boot = true, cancel_ok = true, cancel_err = true,
       }
       if REPLY_OPS[op] then
         op = nil
