@@ -347,6 +347,111 @@ end
 
 -- ── ops ──────────────────────────────────────────────────────────
 
+-- hw: 结构化硬件调用（不写 Lua 代码，直接调组件方法）
+--
+-- payload 格式: <target>|<method>|<arg1>\t<arg2>\t...
+--   target  = 组件地址，或类型名（如 "robot"/"modem"/"inventory_controller"），
+--             或 "robot" 简写（自动找第一个 robot 组件）
+--   method  = 方法名
+--   args    = 制表符分隔的参数，每个参数按字面量解析：
+--             true/false → boolean, 纯数字 → number, 其余 → string
+--
+-- 回复: v6|<id>|hw|ok|<result>\t<result2>...  或  v6|<id>|hw|err|<msg>
+--
+-- 为什么不用 JSON: 机器人内存紧张（1MB），且 OpenOS 无内置 json 库。
+-- 制表符分隔足够表达 robot.move/placeDown/component.invoke 这类调用。
+local function hw_parse_arg(s)
+  if s == "true" then return true end
+  if s == "false" then return false end
+  if s == "nil" then return nil end
+  local n = tonumber(s)
+  if n then return n end
+  return s
+end
+
+local function hw_encode_result(...)
+  local n = select("#", ...)
+  local parts = {}
+  for i = 1, n do
+    local v = select(i, ...)
+    local t = type(v)
+    if t == "nil" then
+      parts[i] = "nil"
+    elseif t == "boolean" or t == "number" then
+      parts[i] = tostring(v)
+    elseif t == "string" then
+      -- 字符串里的制表符/换行转义，避免破坏分隔
+      parts[i] = (v:gsub("\\", "\\\\"):gsub("\t", "\\t"):gsub("\n", "\\n"))
+    else
+      parts[i] = "<" .. t .. ">"
+    end
+  end
+  return table.concat(parts, "\t")
+end
+
+local function hw_resolve_target(target)
+  -- 空串或 "robot" 简写：优先 robot，没有则报错（不静默回退到任意组件）
+  if target == "" or target == "robot" then
+    for addr in component.list("robot") do
+      return addr
+    end
+    return nil, "no robot component on this host"
+  end
+  -- 先当类型名找（"computer"/"modem"/"inventory_controller" ...）
+  for addr in component.list(target) do
+    return addr
+  end
+  -- computer 是特殊组件：component.list("computer") 可能为空，
+  -- 但 computer.address() 始终可用。用 computer 组件自身兜底。
+  if target == "computer" then
+    local ok, caddr = pcall(function() return component.computer.address() end)
+    if ok and caddr then
+      return caddr
+    end
+  end
+  -- 再当地址试
+  local ok, ctype = pcall(component.type, target)
+  if ok and ctype then
+    return target
+  end
+  return nil, "no such component: " .. target
+end
+
+local function handle_hw(sender, id, payload)
+  local raw = unescape(payload or "")
+  local target, rest = split_first_unescaped(raw)
+  if not rest then
+    send_reply(sender, string.format("v6|%s|hw_err|err|hw: bad payload (want target|method|args)", id))
+    return
+  end
+  local method, argstr = split_first_unescaped(rest)
+  if not method or method == "" then
+    send_reply(sender, string.format("v6|%s|hw_err|err|hw: missing method", id))
+    return
+  end
+
+  local addr, terr = hw_resolve_target(target)
+  if not addr then
+    send_reply(sender, string.format("v6|%s|hw_err|err|%s", id, escape(terr)))
+    return
+  end
+
+  -- 解析参数
+  local args = {}
+  if argstr and argstr ~= "" then
+    for piece in (argstr .. "\t"):gmatch("([^\t]*)\t") do
+      args[#args + 1] = hw_parse_arg(piece)
+    end
+  end
+
+  local ok, r1, r2, r3 = pcall(component.invoke, addr, method, table.unpack(args))
+  if not ok then
+    send_reply(sender, string.format("v6|%s|hw_err|err|%s", id, escape(tostring(r1))))
+    return
+  end
+  send_reply(sender, string.format("v6|%s|hw_ok|ok|%s", id, hw_encode_result(r1, r2, r3)))
+end
+
 -- exec: 工作线程跑 shell.execute (阻塞式), 完成后流式回传 out/err 两块
 local function handle_exec(sender, id, payload)
   local cmd = unescape(payload or "")
@@ -617,7 +722,24 @@ while true do
     if port == PORT and type(data) == "string" then
       local parts = split_envelope(data)
       local magic, id, op, payload = parts[1], parts[2], parts[3], parts[4]
-      if magic ~= "v6" then
+      -- ★ 忽略"回复类" op（广播回环防护）。
+      -- modem.broadcast 会把消息也投递给发送方自己；守护若把收到的回复帧
+      -- （pong/hw/exec_done/...）当成新请求，会回 "unknown op" → 再收到
+      -- → 无限回环（实测 143 条 pong|err|unknown op 刷爆日志）。
+      -- 用 op 白名单比 sender 地址判断更可靠：ocvm 里同秒启动的实例
+      -- 可能生成相同 modem 地址（srand(time)），地址比较会误伤。
+      -- 只列"服务端才会发出"的 op；info/auth/ping/exec 等是请求 op，不能列。
+      local REPLY_OPS = {
+        pong = true, hw_ok = true, hw_err = true, exec_done = true, exec_chunk = true,
+        file_chunk = true, read_done = true, write_done = true,
+        delete_done = true, boot = true,
+      }
+      if REPLY_OPS[op] then
+        op = nil
+      end
+      if not op then
+        -- 回复帧，忽略
+      elseif magic ~= "v6" then
         send_reply(sender, string.format("v6|0|boot|err|unknown envelope: %s", escape(tostring(magic))))
       elseif AUTH_TOKEN ~= "" and not authenticated[sender] then
         if op == "auth" then
@@ -636,6 +758,8 @@ while true do
         send_reply(sender, string.format("v6|%s|info|ok|%s", id, get_info_payload()))
       elseif op == "exec" then
         handle_exec(sender, id, payload)
+      elseif op == "hw" then
+        handle_hw(sender, id, payload)
       elseif op == "read" then
         handle_read(sender, id, payload)
       elseif op == "write" then

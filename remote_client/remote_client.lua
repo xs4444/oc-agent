@@ -624,6 +624,99 @@ function M_h:who()
   return peer_tag(self) or "unknown"
 end
 
+-- hw(target, method, ...) → {ok=true, result=..., results={...}} | {ok=false, err=...}
+--
+-- 结构化硬件调用：直接调对端组件方法，不用写 Lua 代码。
+--   target: 组件地址 | 类型名（"robot"/"modem"/...）| "" 或 "robot" 简写
+--   method: 方法名
+--   其余参数按类型自动编码（boolean/number/string）
+--
+-- 例：
+--   h:hw("robot", "forward")            -- 前进一格
+--   h:hw("robot", "placeDown")          -- 向下放置
+--   h:hw("inventory_controller", "getStackInInternalSlot", 1)
+--   h:hw("", "moveYTo", 2)              -- 简写：第一个 robot 组件
+--
+-- 返回 results 是全部返回值的数组（多数组件方法返回 1-2 个值）。
+function M_h:hw(target, method, ...)
+  if type(method) ~= "string" or method == "" then
+    return { ok = false, err = "hw: method must be a non-empty string" }
+  end
+  target = target or ""
+
+  -- 编码参数：制表符分隔，字符串里的 \t \n \\ 转义
+  local n = select("#", ...)
+  local parts = {}
+  for i = 1, n do
+    local v = select(i, ...)
+    local t = type(v)
+    if t == "boolean" or t == "number" then
+      parts[i] = tostring(v)
+    elseif t == "string" then
+      parts[i] = (v:gsub("\\", "\\\\"):gsub("\t", "\\t"):gsub("\n", "\\n"))
+    elseif v == nil then
+      parts[i] = "nil"
+    else
+      return { ok = false, err = "hw: unsupported arg type " .. t }
+    end
+  end
+  local argstr = table.concat(parts, "\t")
+
+  local payload = v6_escape(target) .. "|" .. v6_escape(method)
+  if argstr ~= "" then
+    payload = payload .. "|" .. v6_escape(argstr)
+  end
+
+  local id = v6_next_id(self)
+  local ok, err = v6_send(self, string.format("v6|%d|hw|%s", id, payload))
+  if not ok then
+    return { ok = false, err = "send failed: " .. tostring(err) }
+  end
+  -- 服务端回 hw_ok（成功）或 hw_err（失败）；两者都是终帧。
+  local frame = v6_wait(self, id, self.op_timeout, "hw_ok")
+  if not frame then
+    return resolve_timeout(self, "hw", self.op_timeout, id)
+  end
+  if frame.op == "hw_err" or frame.status ~= "ok" then
+    return { ok = false, err = frame.payload }
+  end
+
+  -- 解析结果：制表符分隔，反转义
+  local results = {}
+  local raw = frame.payload or ""
+  if raw ~= "" then
+    for piece in (raw .. "\t"):gmatch("([^\t]*)\t") do
+      local v
+      if piece == "nil" then
+        v = nil
+      elseif piece == "true" then
+        v = true
+      elseif piece == "false" then
+        v = false
+      else
+        local num = tonumber(piece)
+        if num then
+          v = num
+        else
+          v = piece:gsub("\\t", "\t"):gsub("\\n", "\n"):gsub("\\\\", "\\")
+        end
+      end
+      results[#results + 1] = v
+    end
+  end
+  return { ok = true, result = results[1], results = results }
+end
+
+-- 便捷封装：机器人移动/操作（等价于 h:hw("robot", ...)）
+function M_h:robot(method, ...)
+  return self:hw("robot", method, ...)
+end
+
+-- 便捷封装：组件调用（等价于 h:hw(addr_or_type, ...)）
+function M_h:component(addr_or_type, method, ...)
+  return self:hw(addr_or_type, method, ...)
+end
+
 -- 关闭（关本端端口；keepalive 线程见 closed 自行退出）。幂等。
 function M_h:close()
   if not self.closed then
