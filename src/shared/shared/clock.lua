@@ -6,7 +6,7 @@
 --   remote_client.lua / src/agent/patch.lua 三处，各自 pcall 兜底，
 --   且**回退链不一致**（agent 有 realTime 回退，ocremote 没有）。
 --
--- ★ 硬规则（docs/REMOTE_PROTOCOL.md §8 实证坑清单）：
+-- 硬规则（docs/REMOTE_PROTOCOL.md §8 实证坑清单）：
 --   所有 deadline 必须用**墙钟**，**绝不可用 os.clock()** ——
 --   它是 CPU 时间。等回复时线程挂起、CPU 时间不走 → deadline
 --   永不触发 → 探测线程永久挂起（c110 事故：机器人没电，主控侧

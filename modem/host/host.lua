@@ -50,7 +50,7 @@ local function computer_totalMemory() return computer.totalMemory() end
 -- 与 start_all.lua 的 self_dir() **逐字保持一致** —— 心跳目录的候选 2 是
 -- "脚本同目录", 两边若解析出不同目录, 软盘场景下启动器读的心跳和守护写的
 -- 心跳就不是同一个文件, 判活立即失效。
--- ★ 真机实证陷阱 (2026-09-16): 直觉写法 debug.getinfo(1,"S").source 在
+-- 真机实证陷阱 (2026-09-16): 直觉写法 debug.getinfo(1,"S").source 在
 --   OpenOS 上**拿不到本脚本路径**, 恒退化为 "."。两个原因叠加:
 --     1. OpenOS sandbox 把 debug.getinfo 包了一层
 --        (machine.lua: `debug = { getinfo = function(...) ... end }`),
@@ -109,7 +109,7 @@ local PORT = 8100  -- v6 唯一守护端口 (v5/8001 已退役; 9090/9091/9092 =
 -- 节流必须用墙钟 computer_uptime() —— 绝不可用 os.clock() (CPU 时间, 本项目
 --   实证过它导致 deadline 永不触发, 因为主循环大部分时间在 event.pull 阻塞,
 --   CPU 时间几乎不增长)。
--- 注意: 这里的写失败**只告警一次且绝不中断主循环**。磁盘写满 (OpenOS 空间
+-- 注意：这里的写失败**只告警一次且绝不中断主循环**。磁盘写满 (OpenOS 空间
 --   不足时 f:write 返回 (nil,"not enough space") 而**不抛错**) 是可能发生的,
 --   而"守护因为写不出心跳就自杀"会把小问题放大成全通道死亡 —— 宁可丢掉
 --   判活能力 (退化为下次全靠 --force) 也不能丢掉守护本身。反之 start_all
@@ -162,9 +162,9 @@ local function beat_path(port)
 end
 
 -- 写心跳。返回是否成功 (调用方主循环忽略返回值)。
--- ⚠ io.open 可能返回 nil (目录不可写/空间不足), 必须检查 —— 否则
+-- 注意：io.open 可能返回 nil (目录不可写/空间不足), 必须检查 —— 否则
 --   `f:write` 变成 "attempt to index a nil value" 直接把主循环打崩。
--- ⚠ f:write 空间不足时返回 (nil,"not enough space") 而**不抛错** (坑 #12),
+-- 注意：f:write 空间不足时返回 (nil,"not enough space") 而**不抛错** (坑 #12),
 --   也必须检查, 否则心跳静默不更新却每次"都算成功"。
 local function write_beat(path)
   local f = io.open(path, "wb")
@@ -198,7 +198,7 @@ local beat_file = beat_path(PORT)
 -- 触发路径: rc 服务的 start() 与 shell 路径在 boot 期并发调用
 -- start_all.lua, 二者都在对方写 marker 之前通过幂等检查 (TOCTOU)。
 -- 故守护自身必须防御: 端口已被监听 = 已有实例 → 直接退出。
--- (注意: 这里只判断, 不 close —— 关闭端口属于现有实例, 会打断它。)
+-- (注意：这里只判断, 不 close —— 关闭端口属于现有实例, 会打断它。)
 local ok_open, already = pcall(component.invoke, modemAddr, "isOpen", PORT)
 if ok_open and already then
   print("remote_host: port " .. PORT .. " already open — another instance is running; exiting")
@@ -228,7 +228,7 @@ local TP = transport.detect({ kind = "modem", dir = "/home" })
 
 local CHUNK = TP.chunk_size            -- 走线块的原始**字节**上限
 
--- ⚠ 二进制安全 (2026-09-15 实证修复): 所有 io.open 一律带 "b" (rb/wb/ab)。
+-- 注意：二进制安全 (2026-09-15 实证修复): 所有 io.open 一律带 "b" (rb/wb/ab)。
 --   OpenOS 的 buffer 按 mode.b 决定 f:read(n) 的 n 是**字节**还是**字符**
 --   (lib/core/full_buffer.lua:134-143 readBytesOrChars: mode.b → rawlen/string.sub,
 --    否则 unicode.len/unicode.sub)。文本模式下 f:read(7000) 读 7000 个*字符*,
@@ -264,7 +264,6 @@ local EXEC_OUTPUT_MAX = TP.exec_output_max  -- per stream (out / err 各自)
 -- 由 scripts/build_ocremote.py 内联进单文件产物（机器人 package.path 不可靠,
 -- 不能运行时 require）。
 local wire = require("shared.wire")
-local robotlib = require("shared.robot")
 local libs = require("shared.libs")
 local files = require("shared.files")
 local escape = wire.escape
@@ -396,7 +395,7 @@ end
 -- 回复:    v6|<id>|lua_ok|ok|<tostring(返回值)>
 --          v6|<id>|lua_err|err|<错误>
 --
--- ★ 看门狗：deadline 注入（照抄 agent 的实证结论，勿改回子线程方案）
+-- 看门狗：deadline 注入（照抄 agent 的实证结论，勿改回子线程方案）
 --   agent 侧在 ocvm 两次实证失败：①子线程 waitForAll 长超时不可靠（守护
 --   卡 100s+）②`while true do os.sleep(0) end` 紧循环会饿死全部其他线程
 --   （守护+TUI 同冻结，t.kill 无机会生效）。
@@ -438,7 +437,7 @@ local function lua_limits()
   local script_max = math.floor(free / 8)
   if script_max < LUA_MIN_BYTES then script_max = LUA_MIN_BYTES end
   if script_max > LUA_MAX_BYTES_CAP then script_max = LUA_MAX_BYTES_CAP end
-  -- ★ 结果上限受**两条**约束，取小者：
+  -- 结果上限受**两条**约束，取小者：
   --   1. 内存（与脚本同量级，free/8）
   --   2. **modem 单包 8192B** —— 结果走单帧 lua_ok 回传，send_reply 有
   --      8000B 硬截断。若 result_max 只按内存算（256KB），结果会被
@@ -496,13 +495,12 @@ local function lua_exec(sender, id, script)
     local ok_r, robot = pcall(function() return injected.component.robot end)
     if ok_r and robot then
       injected.robot = robot
-      -- 语义化 API（2026-11-25）：robot_api.move/state/turn/probe/inventory/act
-      -- 依据 repos/opencomputers 源码实证（见 shared/robot.lua 头部注释）。
-      -- 只在有 robot 组件时注入 —— 游戏机/普通电脑没有。
-      local ok_api, api = pcall(function()
-        return robotlib.make(robot)
-      end)
-      if ok_api and api then injected.robot_api = api end
+      -- 不注入 robot_api（2026-11-25 删除）。
+      -- 理由：lua op 本身已解决往返问题（一次 op 跑完整脚本），
+      -- robot_api 并不减少往返；而它 310 行代码在 1MB 机器人上是真实开销。
+      -- agent 用原生 robot.forward() 即可（oc_libs 能发现 robot 库）。
+      -- 唯一需要注意的坑已写进 docs/REMOTE_PROTOCOL.md：
+      -- robot 方法失败返回 (nil, reason) 而非 false。
     end
   end
 
@@ -772,7 +770,7 @@ local function handle_exec(sender, id, payload)
       local shell = require("shell")
       local fsmod = require("filesystem")
 
-      -- ★ 执行前空间预检（2026-11-25 磁盘风险修复）
+      -- 执行前空间预检（2026-11-25 磁盘风险修复）
       -- 命令输出无上限，若盘已接近满则直接拒绝，避免"跑到一半撑死
       -- 守护自己的心跳"。
       local free = 0
@@ -787,12 +785,12 @@ local function handle_exec(sender, id, payload)
       -- 真流分离 (2> 单独重定向 stderr; OpenOS sh 支持, full_sh.lua:42)
       local ok2, err2 = shell.execute(cmd .. " > " .. outpath .. " 2> " .. errpath)
 
-      -- ★ 后续处理全部包在 pcall 里，确保 cleanup 一定执行（finally 语义）。
+      -- 后续处理全部包在 pcall 里，确保 cleanup 一定执行（finally 语义）。
       -- 2026-11-25 实证：cap_file/stream 任一处抛错都会跳过 cleanup_file，
       -- 在 1-4MB 盘上留下 rh_out_*/rh_err_* 残留（ocvm T5 leftovers=2）。
       local proc_ok, proc_err = pcall(function()
 
-      -- ★ 执行后截断（2026-11-25）
+      -- 执行后截断（2026-11-25）
       -- shell.execute 是阻塞的，执行中无法干预。故执行完检查文件大小，
       -- 超限则截断到 EXEC_OUTPUT_MAX 并追加提示。截断而非删除：保留
       -- 前 256KB 对调试通常够用（错误信息一般在开头）。
@@ -841,7 +839,7 @@ local function handle_exec(sender, id, payload)
       end
       end)  -- pcall(处理段)
 
-      -- ★ 无论处理段成败，临时文件必须清理（finally 语义）
+      -- 无论处理段成败，临时文件必须清理（finally 语义）
       cleanup_file(outpath)
       cleanup_file(errpath)
 
@@ -1156,7 +1154,7 @@ while true do
     if port == PORT and type(data) == "string" then
       local parts = split_envelope(data)
       local magic, id, op, payload = parts[1], parts[2], parts[3], parts[4]
-      -- ★ 忽略"回复类" op（广播回环防护）。
+      -- 忽略"回复类" op（广播回环防护）。
       -- modem.broadcast 会把消息也投递给发送方自己；守护若把收到的回复帧
       -- （pong/hw/exec_done/...）当成新请求，会回 "unknown op" → 再收到
       -- → 无限回环（实测 143 条 pong|err|unknown op 刷爆日志）。
@@ -1165,7 +1163,7 @@ while true do
       -- 只列"服务端才会发出"的 op；info/auth/ping/exec 等是请求 op，不能列。
       -- 只列"服务端才会发出"的 op。请求 op（ping/info/exec/hw/read/write/
       -- write_chunk/delete/cancel/auth）绝不能列，否则请求被静默丢弃。
-      -- ★ 2026-11-24 审计：此前漏了 file_done / write_start / delete，
+      -- 2026-11-24 审计：此前漏了 file_done / write_start / delete，
       --   它们会被自己的广播回环收到 → 当成新请求 → 回 "unknown op" → 再收到
       --   → 无限递归。delete 与请求 op 同名，故回复改用 delete_ok/delete_err。
       local REPLY_OPS = {

@@ -9,7 +9,7 @@
 --   写死清单不行：用户随时可能装新库（`/home/lib/`、`/usr/lib/`），
 --   或者 GTNH fork 加了新组件库。必须**运行时扫描**。
 --
--- ★ 依据（repos/opencomputers 源码实证）：
+-- 依据（repos/opencomputers 源码实证）：
 --   `loot/openos/lib/package.lua:5` 定义 package.path：
 --     /lib/?.lua;/usr/lib/?.lua;/home/lib/?.lua;./?.lua;
 --     /lib/?/init.lua;/usr/lib/?/init.lua;/home/lib/?/init.lua;./?/init.lua

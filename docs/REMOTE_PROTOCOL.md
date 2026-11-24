@@ -150,13 +150,13 @@ T8 write+read 大（50KB）、T9 delete、T10 offline、T11 cancel）。以下�
     无 shell。回 `v6|id|search_ok|ok|<path>\n<path>...`；无匹配回
     `No matches for '<pattern>' in <root>`。遍历上限 2000 项 / 深度 6
     （防 1MB 机器 OOM）。
-    - ★ 这三个 op 是 2026-11-24 内聚审计新增：agent 有
+    - 这三个 op 是 2026-11-24 内聚审计新增：agent 有
       edit_file/append_file/search_files，而 modem 只有 read/write/
       delete —— 机器人上做不了"精确替换一行"，只能整文件重写。
       实现抽到 `src/shared/shared/files.lua`，两端各自内联。
   - `lua|<script>` → **在守护进程内执行 Lua 脚本**（同进程，非子进程）。
     回 `v6|id|lua_ok|ok|<tostring(返回值)>` / `v6|id|lua_err|err|<错误>`。
-    - ★ 为什么必须有（2026-11-24）：agent 侧早有 `lua` op
+    - 为什么必须有（2026-11-24）：agent 侧早有 `lua` op
       （`src/agent/remote.lua:382`），modem 却没有 —— 同一项目能力倒退。
       而 `exec` **不能替代**：它走 `shell.execute` 起**子进程**，子进程有
       独立 Lua VM，拿不到守护的组件绑定。
@@ -164,8 +164,7 @@ T8 write+read 大（50KB）、T9 delete、T10 offline、T11 cancel）。以下�
       tick）：`h:hw("robot","forward")` × 100 = 100 次往返 = 5 秒。
       有它之后一次往返跑完循环。
     - 注入的全局：`os`（sleep 被包装）、`computer`、`component`、
-      `robot`（= `component.robot` 便捷别名）、**`robot_api`**（批量操作封装，
-      仅在有 robot 组件时注入）、**`oc_libs`**（运行时库发现）。
+      `robot`（= `component.robot` 便捷别名）、`oc_libs`（运行时库发现）。
     - **`oc_libs`**（2026-11-25，用户指出"agent 不知道有什么库"）：
       | 方法 | 作用 |
       |---|---|
@@ -187,26 +186,25 @@ T8 write+read 大（50KB）、T9 delete、T10 offline、T11 cancel）。以下�
 
       **`scan()` 不 require** —— 有些库有副作用（如 `rc` 会读配置），
       只列文件不执行。需要导出摘要时才用 `describe()`。
-    - **`robot_api`**（2026-11-25，依据 `repos/opencomputers` 源码实证）：
-      | 方法 | 作用 |
-      |---|---|
-      | `state()` | 一次拿全：位置/朝向（导航卡）/能量/血量/背包/选中槽 |
-      | `move({forward=N, dig=true, retry=3})` | 语义化移动，遇障可自动挖 |
-      | `turn({left=N, right=N, around=N})` | 转向 |
-      | `probe()` | 三方向探测 `{forward={has,what}, up=..., down=...}` |
-      | `inventory()` | 背包摘要 `{size, used, free, slots}` |
-      | `act(name, ...)` | 任意 robot 方法，返回值归一化 |
-
-      **关键 API 语义**（源码实证，勿凭记忆）：
-      - `move` 失败返回 **`(nil, reason)`**，不是 `false`。reason ∈
-        `{"already moving", "<block name>", "not enough energy", "impossible move"}`
+    - **robot 方法的返回值坑**（源码实证，勿凭记忆）：
+      - `robot.forward()` 等移动方法失败返回 **`(nil, reason)`**，不是 `false`。
+        判断要用 `if not ok then`，**不能用 `ok == false`**。
+        reason 取值：`"already moving"` / `"<block name>"` /
+        `"not enough energy"` / `"impossible move"`
         （`server/component/Robot.scala:85-113`）
-      - `detect` 返回 `(boolean, string)` —— 有东西吗 + 是什么
+      - `robot.detect()` 返回 `(boolean, string)` —— 有东西吗 + 是什么
         （`server/component/traits/WorldControl.scala:9-13`）
       - **位置/朝向不在 robot 组件上**，在导航升级卡
         （`server/component/UpgradeNavigation.scala`：`getPosition`/`getFacing`/
-        `getRange`/`findWaypoints`）。没有卡时 `state().pos` 为 `nil`。
-      - `robot.lua` 的完整函数清单见 `src/shared/shared/robot.lua` 头部注释。
+        `getRange`/`findWaypoints`）。`getPosition()` 返回**相对坐标**
+        （相对于制作升级卡时的地图中心），超出范围返回 `(nil, "out of range")`。
+      - `robot.lua` 共 54 个函数，完整清单见
+        `repos/opencomputers/src/main/resources/assets/opencomputers/lua/component/robot/lib/robot.lua`
+
+      **为什么没有 `robot_api`**（2026-11-25 删除）：
+      `lua` op 本身已解决往返问题（一次 op 跑完整脚本），封装层并不减少
+      往返；而它 310 行代码在 1MB 机器人上是真实开销。agent 用原生
+      `robot.forward()` 即可，`oc_libs` 能发现 `robot` 库。
     - **大小上限按可用内存动态算**：`min(freeMemory/8, 256KB)`，下限 4KB。
       典型 OC 内存 1M/2M/4M，写死 4KB 在 4MB 机器上浪费 99% 空间。
     - **结果上限 = `min(脚本上限, 3800)`** —— 受 modem 单包 8192B 约束
@@ -215,7 +213,7 @@ T8 write+read 大（50KB）、T9 delete、T10 offline、T11 cancel）。以下�
       `lua_chunk|<seq>|<≤3800B>` × N → 空块结束 → 执行。
       分块会话有 `WRITE_GAP_TIMEOUT`(120s) 超时清理（脚本拼在**内存**里，
       卡住的会话会一直占着已收到的部分）。
-    - ★ **看门狗语义**：deadline 注入（包装 `os.sleep`/`computer.sleep`），
+    - **看门狗语义**：deadline 注入（包装 `os.sleep`/`computer.sleep`），
       到期即 `error` 杀。**脚本里没有任何 sleep 的死循环会冻结整个守护**
       —— OC 协作式调度下无法抢占（平台约束，与 `exec` 子进程可从 C++
       层 kill 不同）。写脚本时务必让循环里有 sleep 或 IO。
@@ -223,14 +221,14 @@ T8 write+read 大（50KB）、T9 delete、T10 offline、T11 cancel）。以下�
     临时文件，回 `v6|<id>|cancel_ok|ok|cancelled (killed N procs)`
     （对照 ssh `signal` 通道请求 + `exit-signal` 帧，`session.c:2350`——
     Phase 1 无 cancel，超时的 exec 会占住机器人单核继续跑）
-    - ★ **2026-11-24 修正**：早期实现只 `thread.kill()`，而它**只把 Lua
+    - **2026-11-24 修正**：早期实现只 `thread.kill()`，而它**只把 Lua
       协程标记为 dead，`shell.execute` 启动的子进程完全不受影响**。
       ocvm 实测 `sleep 5`：kill 前进程数 5 → kill 后仍 5 → 6 秒后仍 5。
       后果是 cancel 后 wget/install 继续吃 CPU 和内存（机器人只有 1MB），
       且子进程 stdout 写到已被删除的临时文件（fd 还开着，写入丢失）。
       修法：exec 启动前拍进程快照，cancel 时 close 掉「快照之后新增的」
       进程（`process.internal.close`）。**顺序要紧：先杀子进程，再杀协程。**
-    - ★ 回复 op 用 `cancel_ok`/`cancel_err` 而非 `cancel`：后者会被守护
+    - 回复 op 用 `cancel_ok`/`cancel_err` 而非 `cancel`：后者会被守护
       自己的广播回环收到并当成新请求，`target_id` 变成上一条错误消息 →
       无限递归（实测日志里 `no running op err\|no running op err\\\|...`
       指数增长）。与 `hw` → `hw_ok`/`hw_err` 同一模式。
@@ -252,14 +250,14 @@ T8 write+read 大（50KB）、T9 delete、T10 offline、T11 cancel）。以下�
 
 | 常量 | 来源 | 换传输会变 | 1MB 基线 | 4MB 实测 |
 |---|---|---|---|---|
-| `chunk_size` | 传输单包 | ✅ | 3800 | 3800 |
-| `max_frame` | 传输单帧 | ✅ | 8000 | 8000 |
-| `gap_timeout` | 传输特性 | ✅ | 120s | 120s |
-| `max_file` | 内存+磁盘 | ⚠️ 部分 | 1MB | 4MB |
-| `max_transfers` | 内存 | ❌ | 4 | 8 |
-| `max_execs` | 内存+CPU | ❌ | 4 | 7 |
-| `exec_output_max` | 磁盘 | ❌ | 256KB | 1MB |
-| `lua_max_bytes` | 内存 | ❌ | 256KB | 1MB |
+| `chunk_size` | 传输单包 | 是 | 3800 | 3800 |
+| `max_frame` | 传输单帧 | 是 | 8000 | 8000 |
+| `gap_timeout` | 传输特性 | 是 | 120s | 120s |
+| `max_file` | 内存+磁盘 | 部分 | 1MB | 4MB |
+| `max_transfers` | 内存 | 否 | 4 | 8 |
+| `max_execs` | 内存+CPU | 否 | 4 | 7 |
+| `exec_output_max` | 磁盘 | 否 | 256KB | 1MB |
+| `lua_max_bytes` | 内存 | 否 | 256KB | 1MB |
 
 **缩放公式**（`transport.resolve`）：
 - 内存倍数 `mult = free_mem / 1MB`（钳制 1..8）
@@ -271,7 +269,7 @@ T8 write+read 大（50KB）、T9 delete、T10 offline、T11 cancel）。以下�
 OC `NetworkCard` 单包 8192B，payload 里 `|`/`\` 转义最坏 2x 膨胀：
 `2 * chunk_size + 信封(34B) <= 8192` → `chunk_size <= 4079`，取 3800。
 真机实测安全边界：转义后 8001 码元 OK / 8021 截断。
-⚠ 历史教训（2026-09-15）：7000 字节的 `|` 经 write_chunk 发送，服务端只
+注意：历史教训（2026-09-15）：7000 字节的 `|` 经 write_chunk 发送，服务端只
 收到 3991B —— 静默截断，且 size 校验查不出。
 
 **顺带修复**：
@@ -631,12 +629,12 @@ v6 每条回复回显消息 id（§4），客户端按 id 分流——**无 `tru
     打印 "another instance is running" 并 return，把"心跳过期 + 端口粘住"变成**新的**永久停机。
     心跳文件名刻意与旧 `.remoted_lock_<port>` 不同名，新代码零引用旧文件。
 
-    ★ **跨 boot 残留必须显式判负**：判据要写 `beat and beat <= now and (now - beat) <= BEAT_TTL`。
+    **跨 boot 残留必须显式判负**：判据要写 `beat and beat <= now and (now - beat) <= BEAT_TTL`。
     若只写 `now - beat <= BEAT_TTL`，电脑重启后 uptime 归零而残留心跳记的是**上次启动的较大
     uptime** → `now - beat` 为**负数** → 恒真 → 永久误判"守护活着"，**复现同一类停机**。
     负数一律视为过期（守护不可能来自未来）。
 
-    ★ **禁止在生产 modem 上调无参 `close()`**（本次事故，教训）：`NetworkCard.scala:74-77`
+    **禁止在生产 modem 上调无参 `close()`**（本次事故，教训）：`NetworkCard.scala:74-77`
     明写 `if (args.count == 0) { openPorts.clear() }` —— 无参 = 清空**全部**端口。本次为验证
     "僵尸端口能否清理"，在活的生产 modem 上跑了无参 `close()`，把正在服务的 8100 一起关掉：
     守护线程仍活着但收不到任何帧 → 表现为掉线，且 `open` 只在启动时调用一次（不会自愈）。

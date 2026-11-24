@@ -41,7 +41,6 @@ SHARED_MODULES = {
     "shared.clock": "clock.lua",
     "shared.files": "files.lua",
     "shared.transport": "transport.lua",
-    "shared.robot": "robot.lua",
     "shared.libs": "libs.lua",
 }
 

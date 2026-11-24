@@ -41,7 +41,7 @@ mkdir -p /tmp/ocdocs && tar -xf docs_pack/oc-docs.tar -C /tmp/ocdocs
 输出 `docs_pack/`）。`wiki/markdown/` 被 gitignore 排除（tar 的解包产物，
 避免重复存储）。
 
-**★ 查 API 的正确顺序**：
+**查 API 的正确顺序**：
 1. `docs_pack/oc-docs.tar` 解包后的 `component/*.md` / `api/*.md`（官方文档）
 2. `wiki/reference/`（精选精炼版）
 3. `repos/opencomputers/src/main/`（源码，确认返回值语义/边界条件）

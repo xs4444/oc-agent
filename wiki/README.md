@@ -25,13 +25,13 @@ GTNH 专属内容从 [GTNH Miraheze Wiki](https://gtnh.miraheze.org/wiki/Main_Pa
 
 | 目录 | 文件数 | 内容 | 状态 |
 |------|--------|------|------|
-| `docs_pack/oc-docs.tar` | **269 页** | **完整离线文档包**（921KB，ustar）| ✅ **在 git 中** |
-| `reference/` | 35 | agent 开发精选参考（核心 API 精炼版）| ✅ 实际存在 |
-| `media/gtnh/` | 21 | GTNH 指南配套图片 | ✅ 实际存在 |
-| `raw/` | 0 | DokuWiki 原始 wiki 文本 | ❌ gitignore（可重新抓）|
-| `markdown/` | 0 | 转换后的 Markdown | ❌ gitignore（从 tar 解包）|
+| `docs_pack/oc-docs.tar` | **269 页** | **完整离线文档包**（921KB，ustar）| **在 git 中** |
+| `reference/` | 35 | agent 开发精选参考（核心 API 精炼版）| 实际存在 |
+| `media/gtnh/` | 21 | GTNH 指南配套图片 | 实际存在 |
+| `raw/` | 0 | DokuWiki 原始 wiki 文本 | gitignore（可重新抓）|
+| `markdown/` | 0 | 转换后的 Markdown | gitignore（从 tar 解包）|
 
-### ★ 完整文档一直在仓库里（2026-11-25 修正）
+### 完整文档一直在仓库里（2026-11-25 修正）
 
 **此前误判"文档不全"** —— 实际完整文档在 `docs_pack/oc-docs.tar`（269 页，
 921KB），**已在 git 中，远端也有**。`wiki/markdown/` 只是它的解包产物，
@@ -105,8 +105,8 @@ reference/          lua_conventions / openos
 | `gtnh/ar_glasses.md` | 117 | OCGlasses AR 眼镜 HUD 组件 API |
 | `gtnh/nidas.md` | 84 | NIDAS 多功能 HUD 与自动化软件 |
 | `gtnh/power_display.md` | 102 | FoxHUD LSC 电量显示 |
-| `gtnh/item_stocking.md` | 70 | AE2 level-maintainer 自动补货（⚠️ 2.5.0+ 失效）|
-| `gtnh/crop_breeding.md` | 181 | IC2 作物自动育种（⚠️ 2.9+ 弃用）|
+| `gtnh/item_stocking.md` | 70 | AE2 level-maintainer 自动补货（注意：2.5.0+ 失效）|
+| `gtnh/crop_breeding.md` | 181 | IC2 作物自动育种（注意：2.9+ 弃用）|
 | `gtnh/space_pumping.md` | 638 | 太空电梯泵模块自动切换 + 2 套完整 Lua 脚本 |
 
 ### crossmod_integration.md 覆盖范围

@@ -74,9 +74,9 @@
 | | `exec` | `lua` |
 |---|---|---|
 | 执行位置 | **子进程**（`io.popen`） | **与 agent 同一个 Lua VM** |
-| 能看到 agent 内部吗 | ❌ | ✅ `package.loaded["agent.tui"]` 可达 |
-| 能操作 TUI 吗 | ❌ | ✅ `tui.setInputBuffer()` + `event.push("key_down")` |
-| 能调 agent 工具吗 | ❌ | ✅ `require("agent.tools")` |
+| 能看到 agent 内部吗 | | `package.loaded["agent.tui"]` 可达 |
+| 能操作 TUI 吗 | | `tui.setInputBuffer()` + `event.push("key_down")` |
+| 能调 agent 工具吗 | | `require("agent.tools")` |
 
 **`lua` 是"控制 agent 本身"的唯一途径** —— 养蜂调试走的就是它。
 
