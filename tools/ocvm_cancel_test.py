@@ -227,9 +227,9 @@ def main():
 
     hdd_a = find_hdd("tmp_cxA")
     hdd_b = find_hdd("tmp_cxB")
-    shutil.copy(os.path.join(REPO, "remote_debug/remote_host.lua"), hdd_a)
-    for f in ("remote_client.lua", "discover.lua"):
-        shutil.copy(os.path.join(REPO, "remote_client", f), hdd_b)
+    shutil.copy(os.path.join(REPO, "dist/remote_host.lua"), hdd_a)
+    shutil.copy(os.path.join(REPO, "dist/remote_client.lua"), hdd_b)
+    shutil.copy(os.path.join(REPO, "remote_client/discover.lua"), hdd_b)
     with open(os.path.join(hdd_a, "srv.lua"), "w") as f:
         f.write(SERVER_SCRIPT)
     with open(os.path.join(hdd_a, "count.lua"), "w") as f:

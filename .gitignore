@@ -39,3 +39,7 @@ test_harness/results/
 
 test_harness/agent_history.txt
 .oc-remote-token
+
+# ocremote 单文件构建产物（scripts/build_ocremote.py 生成；源码在
+# remote_debug/ + remote_client/ + src/shared/，产物不入库）
+dist/

@@ -37,6 +37,14 @@ local MODULES = {
   "agent.tui",
 }
 
+-- Shared modules (src/shared/<dots→slashes>.lua) — 与 ocremote 两端共用。
+-- 2026-11-24 内聚审计: 墙钟回退链此前在 agent/patch.lua 与 ocremote 两端
+-- 各写一份且不一致（agent 有 realTime 回退，ocremote 没有）。现统一到
+-- src/shared/ocremote/clock.lua，agent 与 ocremote 都 require 它。
+local SHARED_MODULES = {
+  "ocremote.clock",
+}
+
 -- Tool plugin modules (same canonical order as agent.tools BUILTIN).
 -- v0.3.124: data / component 模块已删（19→11 工具精简）
 local TOOL_MODULES = {
@@ -62,6 +70,13 @@ end
 local function module_source(name)
   local rel = name:gsub("%.", "/") .. ".lua"
   return (read_file(ROOT .. "/src/" .. rel):gsub("%s*$", ""))
+end
+
+-- Shared modules live under src/shared/ (not src/), so they need their own
+-- path resolver. Everything else (preload emission) is identical.
+local function shared_source(name)
+  local rel = name:gsub("%.", "/") .. ".lua"
+  return (read_file(ROOT .. "/src/shared/" .. rel):gsub("%s*$", ""))
 end
 
 local out = {}
@@ -94,6 +109,18 @@ local function emit_module(name)
   line("")
 end
 
+local function emit_shared(name)
+  line("-- " .. name .. " (shared module, src/shared/)")
+  line("package.preload[\"" .. name .. "\"] = function()")
+  line(shared_source(name))
+  line("end")
+  line("")
+end
+
+-- Shared modules first: agent.* modules require them at load time.
+for _, name in ipairs(SHARED_MODULES) do
+  emit_shared(name)
+end
 for _, name in ipairs(MODULES) do
   emit_module(name)
 end
@@ -125,4 +152,4 @@ local nl = 0
 for _ in built:gmatch("\n") do nl = nl + 1 end
 print("Built " .. target .. ":")
 print("  " .. nl .. " lines, " .. #built .. " bytes")
-print("  preload modules: " .. (#MODULES + #TOOL_MODULES))
+print("  preload modules: " .. (#SHARED_MODULES + #MODULES + #TOOL_MODULES))

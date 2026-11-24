@@ -38,7 +38,10 @@ local fs = require("filesystem")
 local process = require("process")
 
 -- 墙钟辅助 (坑 #1: os.clock 是 CPU 时间)
-local function computer_uptime() return computer.uptime() end
+-- 2026-11-24 内聚审计: 走共享 clock 模块（与 client 同源），
+-- 由 scripts/build_ocremote.py 内联。
+local clock = require("ocremote.clock")
+local computer_uptime = clock.now
 local function computer_address() return computer.address() end
 local function computer_freeMemory() return computer.freeMemory() end
 local function computer_totalMemory() return computer.totalMemory() end
@@ -227,54 +230,17 @@ local MAX_EXECS = 4           -- 并发 exec
 local WRITE_GAP_TIMEOUT = 120 -- s, write_chunk 间隙超时 (墙钟)
 local MAX_WRITE_SIZE = 1048576  -- 单文件 1MB 上限 (流式落盘, RAM 无压力)
 
--- ── 转义 (与 v5.2 write / 客户端一致: 先 \\ 后 \|) ──────────────
-local function escape(s)
-  return (s:gsub("\\", "\\\\"):gsub("|", "\\|"))
-end
-local function unescape(s)
-  return (s:gsub("\\|", "\001"):gsub("\\\\", "\\"):gsub("\001", "|"))
-end
-
--- 信封切分: 前 3 个未转义 '|' 为 v6|id|op, 其余全部 = payload
--- (payload 内可含转义 '|' —— exec 管道 / write_chunk 内容)
-local function split_envelope(s)
-  local parts, cur = {}, {}
-  local i, n, splits = 1, #s, 0
-  while i <= n do
-    local ch = s:sub(i, i)
-    if ch == "\\" and i < n and s:sub(i + 1, i + 1) == "|" then
-      cur[#cur + 1] = ch
-      cur[#cur + 1] = s:sub(i + 1, i + 1)
-      i = i + 2
-    elseif ch == "|" and splits < 3 then
-      parts[#parts + 1] = table.concat(cur)
-      cur = {}
-      splits = splits + 1
-      i = i + 1
-    else
-      cur[#cur + 1] = ch
-      i = i + 1
-    end
-  end
-  parts[#parts + 1] = table.concat(cur)
-  return parts  -- {v6, id, op, payload}
-end
-
--- payload 内再切第一个未转义 '|' (write: path|size; write_chunk: seq|data)
-local function split_first_unescaped(s)
-  local i, n = 1, #s
-  while i <= n do
-    local ch = s:sub(i, i)
-    if ch == "\\" then
-      i = i + 2
-    elseif ch == "|" then
-      return s:sub(1, i - 1), s:sub(i + 1)
-    else
-      i = i + 1
-    end
-  end
-  return s, nil
-end
+-- ── 线上格式原语（共享模块，构建时内联）────────────────────────
+-- 2026-11-24 内聚审计: escape/unescape/split_envelope/split_first 此前
+-- 在本文件与 remote_client.lua 里**逐字重复**。协议原语必须两端严格一致,
+-- 任何一侧单独改动都会造成静默的解析错位。现抽到 src/shared/ocremote/wire.lua,
+-- 由 scripts/build_ocremote.py 内联进单文件产物（机器人 package.path 不可靠,
+-- 不能运行时 require）。
+local wire = require("ocremote.wire")
+local escape = wire.escape
+local unescape = wire.unescape
+local split_envelope = wire.split_envelope
+local split_first_unescaped = wire.split_first
 
 local function send_reply(sender, payload)
   if #payload > 8000 then

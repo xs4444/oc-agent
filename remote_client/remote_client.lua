@@ -107,71 +107,19 @@ end
 -- 信封: v6|<id>|<op>|<rest>; rest = "status|payload...";
 -- payload 内 '|' 转义为 '\|' (先 \\ 后 \|)。
 
-local function v6_escape(s)
-  return (s:gsub("\\", "\\\\"):gsub("|", "\\|"))
-end
-local function v6_unescape(s)
-  return (s:gsub("\\|", "\001"):gsub("\\\\", "\\"):gsub("\001", "|"))
-end
-
--- 前 3 个未转义 '|' 切信封 → {v6, id, op, rest} (rest 可含转义 '|')
-local function v6_split_envelope(s)
-  local parts, cur = {}, {}
-  local i, n, splits = 1, #s, 0
-  while i <= n do
-    local ch = s:sub(i, i)
-    if ch == "\\" and i < n and s:sub(i + 1, i + 1) == "|" then
-      cur[#cur + 1] = ch
-      cur[#cur + 1] = s:sub(i + 1, i + 1)
-      i = i + 2
-    elseif ch == "|" and splits < 3 then
-      parts[#parts + 1] = table.concat(cur)
-      cur = {}
-      splits = splits + 1
-      i = i + 1
-    else
-      cur[#cur + 1] = ch
-      i = i + 1
-    end
-  end
-  parts[#parts + 1] = table.concat(cur)
-  return parts
-end
-
--- 切第一个未转义 '|' → (a, b|nil)
-local function v6_split_first(s)
-  local i, n = 1, #s
-  while i <= n do
-    local ch = s:sub(i, i)
-    if ch == "\\" then
-      i = i + 2
-    elseif ch == "|" then
-      return s:sub(1, i - 1), s:sub(i + 1)
-    else
-      i = i + 1
-    end
-  end
-  return s, nil
-end
+-- ── 线上格式原语（共享模块，构建时内联）────────────────────────
+-- 2026-11-24 内聚审计: 与 remote_host.lua 逐字重复, 现抽到
+-- src/shared/ocremote/wire.lua, 由 scripts/build_ocremote.py 内联。
+local wire = require("ocremote.wire")
+local clock = require("ocremote.clock")
+local v6_escape = wire.escape
+local v6_unescape = wire.unescape
+local v6_split_envelope = wire.split_envelope
+local v6_split_first = wire.split_first
 
 -- 解析一帧 v6 回复 → {id, op, status, payload} | nil
-local function v6_parse_frame(data)
-  if type(data) ~= "string" or data:sub(1, 3) ~= "v6|" then
-    return nil
-  end
-  local parts = v6_split_envelope(data)
-  if parts[1] ~= "v6" then
-    return nil
-  end
-  local rest = parts[4] or ""
-  local status, payload = v6_split_first(rest)
-  return {
-    id = tonumber(parts[2]) or parts[2],
-    op = parts[3] or "",
-    status = status or "ok",
-    payload = payload or "",
-  }
-end
+-- 帧解析也走共享模块（与 host 侧同源，避免 status 缺省语义分叉）
+local v6_parse_frame = wire.parse_frame
 
 local function v6_send(h, req)
   local comp = require("component")
@@ -188,8 +136,8 @@ end
 local function v6_wait(h, my_id, timeout, terminal_op, on_frame)
   local event = require("event")
   local computer = require("computer")
-  local deadline = computer.uptime() + timeout
-  while computer.uptime() < deadline do
+  local deadline = clock.now() + timeout
+  while clock.now() < deadline do
     local sig = { event.pull(0.25) }
     if sig[1] == "modem_message" and sig[3] == h.addr and sig[4] == h.port then
       local frame = v6_parse_frame(sig[6])
@@ -259,8 +207,8 @@ local function probe_protocol(h)
   if not ok_send then
     return nil, "send failed: " .. tostring(send_err)
   end
-  local deadline = computer.uptime() + h.probe_timeout
-  while computer.uptime() < deadline do
+  local deadline = clock.now() + h.probe_timeout
+  while clock.now() < deadline do
     local sig = { event.pull(0.25) }
     if sig[1] == "modem_message" and sig[3] == h.addr and sig[4] == h.port then
       return sig[6]
@@ -281,8 +229,8 @@ local function start_keepalive(h)
   thread.create(function()
     local misses = 0
     while not h.closed do
-      local wake = computer.uptime() + KEEPALIVE_INTERVAL
-      while not h.closed and computer.uptime() < wake do
+      local wake = clock.now() + KEEPALIVE_INTERVAL
+      while not h.closed and clock.now() < wake do
         event.pull(0.5)
       end
       if h.closed then

@@ -14,6 +14,64 @@ do
   package.path = agent_dir .. "/src/?.lua;" .. package.path
 end
 
+-- ocremote.clock (shared module, src/shared/)
+package.preload["ocremote.clock"] = function()
+-- ═══════════════════════════════════════════════════════════════
+-- ocremote.clock — 墙钟辅助
+--
+-- 为什么单独成模块（2026-11-24 内聚审计）：
+--   `computer.uptime()` 的包装此前散落在 remote_host.lua /
+--   remote_client.lua / src/agent/patch.lua 三处，各自 pcall 兜底，
+--   且**回退链不一致**（agent 有 realTime 回退，ocremote 没有）。
+--
+-- ★ 硬规则（docs/REMOTE_PROTOCOL.md §8 实证坑清单）：
+--   所有 deadline 必须用**墙钟**，**绝不可用 os.clock()** ——
+--   它是 CPU 时间。等回复时线程挂起、CPU 时间不走 → deadline
+--   永不触发 → 探测线程永久挂起（c110 事故：机器人没电，主控侧
+--   探测线程挂死到世界重载）。
+--
+-- 回退链（与 src/agent/patch.lua 逐字一致，勿分叉）：
+--   computer.uptime()  → 游戏世界墙钟（Machine.upTime，世界暂停不走）
+--   computer.realTime() → GTNH 新增真实墙钟（世界暂停也走）
+--   os.clock()          → CPU 时间（仅测试环境兜底）
+--
+-- 部署形态：由 scripts/build_ocremote.py 内联进单文件产物。
+-- ═══════════════════════════════════════════════════════════════
+
+local M = {}
+
+local NOW = nil
+
+local function resolve_now()
+  local ok_c, comp = pcall(require, "computer")
+  if ok_c and comp and comp.uptime then
+    return function() return comp.uptime() end
+  end
+  if ok_c and comp and comp.realTime then
+    return function() return comp.realTime() end
+  end
+  return os.clock
+end
+
+-- 墙钟秒数（浮点）。首次调用时解析一次并缓存。
+function M.now()
+  if not NOW then NOW = resolve_now() end
+  return NOW()
+end
+
+-- 是否已过 deadline（now() >= deadline）
+function M.expired(deadline)
+  return M.now() >= deadline
+end
+
+-- 剩余秒数（可为负）
+function M.remaining(deadline)
+  return deadline - M.now()
+end
+
+return M
+end
+
 -- agent.agent.json (embedded module)
 package.preload["agent.json"] = function()
 -- ═══════════════════════════════════════════════════════════════
@@ -3874,21 +3932,12 @@ local M = {}
 -- os.clock() = CPU 时间（machine.lua sandbox 透传），等待期间不走。
 -- 回退顺序: uptime → realTime（GTNH 新增真实墙钟）→ os.clock。
 -- 测试环境（oc_mock）的 computer.uptime() 已随时间前进（v0.3.88 修）。
-local NOW = nil
-local function resolve_now()
-  local ok_c, comp = pcall(require, "computer")
-  if ok_c and comp and comp.uptime then
-    return function() return comp.uptime() end
-  end
-  if ok_c and comp and comp.realTime then
-    return function() return comp.realTime() end
-  end
-  return os.clock
-end
-M.now = function()
-  if not NOW then NOW = resolve_now() end
-  return NOW()
-end
+-- 2026-11-24 内聚审计: 回退链抽到 src/shared/ocremote/clock.lua，
+-- 与 ocremote 两端同源（此前三处各写一份，agent 有 realTime 回退而
+-- ocremote 没有 —— 已统一为 agent 的完整链）。
+-- 单文件构建时由 scripts/build_single.lua 内联；多文件布局直接 require。
+local clock = require("ocremote.clock")
+M.now = clock.now
 
 -- ── P4: 协作式让出闸门（OpenOS 看门狗）────────────────────────
 -- 背景（真机 2026-08-09 实证）: machine.lua:1519 每轮 resume 设

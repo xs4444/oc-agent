@@ -37,21 +37,12 @@ local M = {}
 -- os.clock() = CPU 时间（machine.lua sandbox 透传），等待期间不走。
 -- 回退顺序: uptime → realTime（GTNH 新增真实墙钟）→ os.clock。
 -- 测试环境（oc_mock）的 computer.uptime() 已随时间前进（v0.3.88 修）。
-local NOW = nil
-local function resolve_now()
-  local ok_c, comp = pcall(require, "computer")
-  if ok_c and comp and comp.uptime then
-    return function() return comp.uptime() end
-  end
-  if ok_c and comp and comp.realTime then
-    return function() return comp.realTime() end
-  end
-  return os.clock
-end
-M.now = function()
-  if not NOW then NOW = resolve_now() end
-  return NOW()
-end
+-- 2026-11-24 内聚审计: 回退链抽到 src/shared/ocremote/clock.lua，
+-- 与 ocremote 两端同源（此前三处各写一份，agent 有 realTime 回退而
+-- ocremote 没有 —— 已统一为 agent 的完整链）。
+-- 单文件构建时由 scripts/build_single.lua 内联；多文件布局直接 require。
+local clock = require("ocremote.clock")
+M.now = clock.now
 
 -- ── P4: 协作式让出闸门（OpenOS 看门狗）────────────────────────
 -- 背景（真机 2026-08-09 实证）: machine.lua:1519 每轮 resume 设

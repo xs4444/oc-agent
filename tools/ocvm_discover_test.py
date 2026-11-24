@@ -155,7 +155,7 @@ def main():
     # 部署文件
     hdd_a = find_hdd("tmp_discA")
     hdd_b = find_hdd("tmp_discB")
-    shutil.copy(os.path.join(REPO, "remote_debug/remote_host.lua"), hdd_a)
+    shutil.copy(os.path.join(REPO, "dist/remote_host.lua"), hdd_a)
     shutil.copy(os.path.join(REPO, "remote_client/discover.lua"), hdd_b)
     shutil.copy(os.path.join(REPO, "remote_client/remote_client.lua"), hdd_b)
     with open(os.path.join(hdd_a, "srv.lua"), "w") as f:
