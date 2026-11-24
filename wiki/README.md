@@ -3,42 +3,46 @@
 从 https://ocdoc.cil.li/（DokuWiki）下载的 OC 文档，供 agent 开发与调试时离线查阅。
 GTNH 专属内容从 [GTNH Miraheze Wiki](https://gtnh.miraheze.org/wiki/Main_Page) dump 转换并经源码验证。
 
-## 目录结构（2026-11-25 实测）
+## 目录结构（2026-11-25 修正）
 
 | 目录 | 文件数 | 内容 | 状态 |
 |------|--------|------|------|
-| `reference/` | **45** | **agent 开发精选参考**（核心 API 精炼版）| ✅ **实际存在** |
+| `docs_pack/oc-docs.tar` | **269 页** | **完整离线文档包**（921KB，ustar）| ✅ **在 git 中** |
+| `reference/` | 35 | agent 开发精选参考（核心 API 精炼版）| ✅ 实际存在 |
 | `media/gtnh/` | 21 | GTNH 指南配套图片 | ✅ 实际存在 |
-| `raw/` | 0 | DokuWiki 原始 wiki 文本 | ❌ **不存在**（gitignore + 本地丢失）|
-| `markdown/` | 0 | 转换后的 Markdown | ❌ **不存在**（同上）|
+| `raw/` | 0 | DokuWiki 原始 wiki 文本 | ❌ gitignore（可重新抓）|
+| `markdown/` | 0 | 转换后的 Markdown | ❌ gitignore（从 tar 解包）|
 
-### ⚠ 缺失说明（2026-11-25 核查）
+### ★ 完整文档一直在仓库里（2026-11-25 修正）
 
-README 此前记录 `raw/` 215 个、`markdown/` 240+ 个，但**实际都不存在**：
+**此前误判"文档不全"** —— 实际完整文档在 `docs_pack/oc-docs.tar`（269 页，
+921KB），**已在 git 中，远端也有**。`wiki/markdown/` 只是它的解包产物，
+被 gitignore 排除（避免重复存储）。
 
-1. **从未进过 git** —— `.gitignore:24-26` 排除了 `wiki/raw/` 和 `wiki/markdown/`
-2. **远端也没有** —— `git ls-tree -r origin/master` 只有 `README.md` + `media/` + `reference/`
-3. **本地已丢失** —— 可能被清理过
-
-**影响**：`markdown/component/robot.md`（曾补全 28 个方法）等页面不可用。
-
-**恢复办法**（2026-11-25 已验证可行）：
+**查阅方式**：
 ```bash
-# DokuWiki 提供 raw 导出，直接抓
-curl -sL "https://ocdoc.cil.li/_export/raw/component:robot" -o robot.txt
-curl -sL "https://ocdoc.cil.li/_export/raw/component:agent" -o agent.txt
-curl -sL "https://ocdoc.cil.li/_export/raw/api:robot" -o api_robot.txt
+# 解包到临时目录
+mkdir -p /tmp/ocdocs && tar -xf docs_pack/oc-docs.tar -C /tmp/ocdocs
+
+# 或游戏内安装（docs.lua）
+lua docs.lua          # 交互引导，选盘安装
+lua docs.lua status   # 查看状态
 ```
 
-**已补回（2026-11-25）**：`reference/component/` 新增 12 页（robot/agent/navigation/
-modem/transposer/inventory_controller/tank_controller/geolyzer/drone/upgrade_me/
-hologram/database/experience/world_sensor），`reference/api/` 新增 18 页
-（robot/sides/colors/text/term/event/thread/process/uuid/serialization/buffer/
-keyboard/shell/filesystem/component/computer/internet/unicode）。
+**包内分布**（269 页）：
 
-**★ 关键发现**：`component:robot` 页面本身只有 22 行（全是 `{{page>component:agent#...}}`
-引用），**真正的 API 在 `component:agent`**（109 行）。`api:robot`（214 行）是
-OpenOS 的 `robot` 库文档，含**飞行高度限制**等组件文档没有的语义。
+| 目录 | 页数 |
+|---|---|
+| `item/` | 76 |
+| `component/` | 56 |
+| `gtnh/` | 34 |
+| `block/` | 32 |
+| `api/` | 27 |
+| `tutorial/` | 15 |
+| `addon/` | 3 |
+| 根级 | 26 |
+
+**不要**去 `ocdoc.cil.li` 逐页抓 —— 包里有完整版，且已做图片剥离/CRLF 归一化。
 
 ## GTNH fork 补全说明
 

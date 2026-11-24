@@ -39,8 +39,3 @@ local rs0 = component.getPrimary("redstone")
 local rs1 = component.redstone -- syntactic sugar
 print(rs0 == rs1) -- true
 ```
-
-
-Contents
------------
-{{page>api:contents&noheader&noeditbutton&nouser&nofooter}}

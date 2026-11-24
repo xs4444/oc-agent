@@ -16,7 +16,3 @@ This API provides some more general operations on strings and data serialization
   Returns a wrapper function around `text.wrap`.
 - `text.tokenize(value:string)`  
   Splits the input string into a table, using space as the delimiter.
-
-Contents
-----------
-{{page>api:contents&noheader&noeditbutton&nouser&nofooter}}

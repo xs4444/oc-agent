@@ -6,6 +6,47 @@
 - 版本锚定：无版本语境的垂类陈述视为未验证（例：gpu 库 2013 存在，2014-01-20 959e5676c 移除，现用 component.gpu 代理）。
 - 真机或用户实测与文档冲突时，以实测为准。
 
+## OC 文档查阅（先查离线包，别去官网逐页抓）
+
+**完整离线文档在 `docs_pack/oc-docs.tar`（269 页，921KB，已在 git 中）。**
+
+```bash
+# 解包查阅
+mkdir -p /tmp/ocdocs && tar -xf docs_pack/oc-docs.tar -C /tmp/ocdocs
+# 然后读 /tmp/ocdocs/component/robot.md 等
+```
+
+**包内分布**：`item/` 76、`component/` 56、`gtnh/` 34、`block/` 32、
+`api/` 27、`tutorial/` 15、`addon/` 3、根级 26。
+
+**不要**去 `ocdoc.cil.li` 逐页抓 —— 包里有完整版，且已做图片剥离
+（`![alt](url)` → alt 文本，空/纯尺寸 alt 整段删除）+ CRLF→LF 归一化。
+
+**`wiki/reference/`（35 页）是精选精炼版**，适合快速查核心 API；
+需要完整细节时解包 tar。
+
+**GTNH 专属内容**（`gtnh/` 34 页）来源：
+- GTNH Miraheze Wiki（`gtnh.miraheze.org`）dump 转换
+- **从 `repos/opencomputers/src/main/` 源码 `@Callback` 注解补全**
+  （vanilla 镜像缺失的 GTNH fork 内容：configurator/tps_card/beekeeper/
+  upgrade_me 等 10 个组件页，robot/drone/transposer 等 12 页方法表补全，
+  debug/trading/computer 等 4 页错误修正）
+- 交叉验证：`grep -rl "li.cil.oc.api"` 覆盖全部 329 个 GTNH 仓库，
+  确认 19 个模组有 OC 集成
+
+**重新生成**：`python3 scripts/make_docs_pack.py`（输入 `wiki/markdown/`，
+输出 `docs_pack/`）。`wiki/markdown/` 被 gitignore 排除（tar 的解包产物，
+避免重复存储）。
+
+**★ 查 API 的正确顺序**：
+1. `docs_pack/oc-docs.tar` 解包后的 `component/*.md` / `api/*.md`（官方文档）
+2. `wiki/reference/`（精选精炼版）
+3. `repos/opencomputers/src/main/`（源码，确认返回值语义/边界条件）
+
+**源码与文档各有侧重**：文档有用法示例和隐含限制（如 robot 的
+`flightHeight` 飞行高度规则），源码有精确返回值（如 `move` 失败返回
+`(nil, reason)` 而非 `false`）。**两者都要查。**
+
 ## 查看用户 gist（调试报告）
 
 - **必须用脚本** `python tools/fetch_gist.py`（一次成功；手动 curl|python 管道有三坑：JSON 特殊字符截断、Windows /tmp 路径、GBK 控制台编码——压缩后尤其容易重犯）。

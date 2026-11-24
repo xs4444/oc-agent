@@ -12,7 +12,3 @@ This module provides simple value serialization.
   This function can be useful for sending messages via a network card.
 - `serialization.unserialize(value: string): any`  
   Restores an object previously saved with `serialization.serialize`.
-
-Contents
-----------
-{{page>api:contents&noheader&noeditbutton&nouser&nofooter}}
