@@ -30,15 +30,30 @@ SERVER_SCRIPT = """local ok, err = pcall(dofile, "/host.lua")
 if not ok then print("HOST_FAIL:" .. tostring(err)) end
 """
 
-# 实例 B：扫描
+# 实例 B：扫描（验证移植后的结构化字段）
 CLIENT_SCRIPT = """package.path = "/?.lua;" .. package.path
 local discover = dofile("/discover.lua")
 local hosts, err = discover.scan({ timeout = 4 })
 if not hosts then print("SCAN_FAIL:" .. tostring(err)) return end
 print("FOUND:" .. #hosts)
+-- seq 递增：连续扫描都应成功（验证 pingid 校验不误伤）
+local again = discover.scan({ timeout = 3 })
+print("RESCAN:" .. (again and #again or -1))
 for _, h in ipairs(hosts) do
-  print("HOST:" .. h.addr .. " status=" .. tostring(h.status))
+  print("HOST:" .. h.addr)
+  print("  name=" .. tostring(h.name))
+  print("  type=" .. tostring(h.type))
+  print("  port=" .. tostring(h.port))
+  print("  ver=" .. tostring(h.ver))
+  print("  mem=" .. tostring(h.mem))
 end
+
+-- 类型过滤：ocvm 无 robot 组件，应识别为 computer
+local comps = discover.scan({ timeout = 3, type = "computer" })
+print("FILTER_COMPUTER:" .. (comps and #comps or -1))
+local robots = discover.scan({ timeout = 3, type = "robot" })
+print("FILTER_ROBOT:" .. (robots and #robots or -1))
+
 """
 
 

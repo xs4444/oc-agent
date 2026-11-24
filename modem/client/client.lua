@@ -252,7 +252,9 @@ local function start_keepalive(h)
         local id = v6_next_id(h)
         pcall(comp.invoke, h.modem, "send", h.addr, h.port, string.format("v6|%d|ping|", id))
         local frame = v6_wait(h, id, h.ping_timeout, "pong")
-        if frame and frame.status == "ok" then
+        -- pong 载荷自 2026-11-25 起是服务自描述（name=...;type=...），
+        -- 不再是固定的 "ok"。收到 pong 即视为存活，不校验载荷内容。
+        if frame then
           misses = 0
         else
           misses = misses + 1
@@ -353,10 +355,14 @@ function M_h:ping()
     self._alive = false
     return offline_result(self.ping_timeout, peer_tag(self))
   end
-  if frame.status ~= "ok" then
-    return { ok = false, err = frame.payload }
+  -- pong 载荷自 2026-11-25 起是服务自描述（name=...;type=...;port=...），
+  -- 不再是固定的 "ok"。收到 pong 即存活，并把解析出的字段一并返回。
+  local info = {}
+  for pair in tostring(frame.payload or ""):gmatch("[^;]+") do
+    local k, v = pair:match("^([^=]+)=(.*)$")
+    if k then info[k] = v end
   end
-  return { ok = true }
+  return { ok = true, info = info, status = frame.payload }
 end
 
 -- info → {ok=true, info="id=..|..|pd=<版本>", pd=<版本?>}  (pd 形如 ocremote/6.0)

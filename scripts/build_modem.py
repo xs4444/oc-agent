@@ -48,6 +48,7 @@ SHARED_MODULES = {
 TARGETS = [
     ("modem/host/host.lua", "host.lua"),
     ("modem/client/client.lua", "client.lua"),
+    ("modem/client/discover.lua", "discover.lua"),
 ]
 
 

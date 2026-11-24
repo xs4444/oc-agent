@@ -1091,6 +1091,31 @@ local function get_hostname()
   return (line:gsub("\\", "\\\\"):gsub("|", "\\|"))
 end
 
+-- 服务发现应答体（2026-11-25，移植自两处参考实现）
+--
+-- 参考 1: OC 官方 network 软盘（loot/network/data/lib/network.lua:28-41）
+--   ICMP ping 把 compid/pingid/payload 拼进数据串，应答原样透传 payload。
+--   我们照此让 pong 携带服务自描述，而不是只有 "ok"。
+--
+-- 参考 2: CoffeeLink_OC-Sockets 的 SDP（src/socket.lua:489-503）
+--   SDP_RESPONSE 回 {name, socketType, localPort}，客户端拼上 senderAddress
+--   组成 {name, type, address, port}。我们沿用这个字段集合。
+--
+-- 格式: key=value 用 ';' 分隔（modem 单包很小，够用且无需 JSON）
+--   name=<hostname>;type=robot|computer;port=8100;ver=6.0;mem=<freeKiB>
+local function get_pong_payload()
+  local kind = "computer"
+  local ok_r, has_robot = pcall(function()
+    return component.isAvailable("robot")
+  end)
+  if ok_r and has_robot then kind = "robot" end
+  return "name=" .. get_hostname()
+    .. ";type=" .. kind
+    .. ";port=" .. tostring(PORT)
+    .. ";ver=6.0"
+    .. ";mem=" .. tostring(math.floor(computer_freeMemory() / 1024))
+end
+
 local function get_info_payload()
   local comps = {}
   for _, ctype in pairs(component.list()) do
@@ -1198,7 +1223,8 @@ while true do
           send_reply(sender, string.format("v6|%s|auth|err|auth required (send auth first)", id))
         end
       elseif op == "ping" then
-        send_reply(sender, string.format("v6|%s|pong|ok", id))
+        -- pong 携带服务自描述（移植 OC network 的 payload 透传 + SDP 的字段集）
+        send_reply(sender, string.format("v6|%s|pong|%s", id, get_pong_payload()))
       elseif op == "info" then
         send_reply(sender, string.format("v6|%s|info_ok|ok|%s", id, get_info_payload()))
       elseif op == "exec" then

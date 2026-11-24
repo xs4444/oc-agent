@@ -123,7 +123,16 @@ T8 write+read 大（50KB）、T9 delete、T10 offline、T11 cancel）。以下�
   **每条回复回显 id**（客户端按 id 分流，多路复用的基础）；`|` 转义规则同
   v5.2 write（`\\`、`\|`）。
 - **ops**：
-  - `ping` → `v6|id|pong|ok`
+  - `ping` → `v6|id|pong|<服务自描述>`
+    载荷格式 `key=value;key=value`（2026-11-25 起，此前固定为 `ok`）：
+    `name=<hostname>;type=robot|computer;port=8100;ver=6.0;mem=<freeKiB>`
+    - 移植自 OC 官方 `network` 软盘的 ICMP payload 透传
+      （`loot/network/data/lib/network.lua:28-41`：ping 把 compid/pingid/payload
+      拼进数据串，应答原样带回）
+    - 字段集移植自 CoffeeLink_OC-Sockets 的 SDP_RESPONSE
+      （`src/socket.lua:489-503`：`{name, socketType, localPort}`）
+    - **客户端不要校验载荷内容**：收到 `pong` 即视为存活
+      （`client.lua` 的 `h:ping()` 与 keepalive 均已改为不校验）
   - `info` → `v6|id|info|ok|id=..|uptime=..|freeMem=..|totalMem=..|components=..|pd=modem/6.0`
     （实际实现 `remote_debug/remote_host.lua:353-365` `get_info_payload()`，
     止于 `pd=modem/6.0`，**无 `oc=` 字段**：`require("opencomputers")` 真机不可用
@@ -318,6 +327,17 @@ OC 的盘只有 1-4MB，任何无上限的持久化都会撑满盘导致系统�
 - **auth（v6.1）**：连接后首条 `v6|0|auth|<token>`；token 存服务器文件头部
   常量（空=关闭，启动时打印告警）。当前协议零认证——modem 覆盖范围内任何
   机器都能发 exec，v6.1 前按可信域使用。
+- **服务发现（`modem/client/discover.lua`，2026-11-25 移植）**：
+  `discover.scan({timeout=3, type="robot"})` 广播 `v6|<seq>|ping|`，
+  收集 `pong` 并解析服务自描述，返回
+  `{addr, name, type, port, ver, mem, status}`。
+  - **seq 递增**（移植自 OC network 的 `pingid`）：只接受本轮 seq 的回复，
+    避免上一轮迟到的 pong 被误认为本轮结果
+  - **type 过滤**（移植自 SDP 的 `socketType`）：`type="robot"` 只返回机器人
+  - **不引入外部依赖**：OC 的 `network` 软盘是完整 TCP/IP 栈（217 行 +
+    驱动 + ARP + 路由），且 `modem.lua:74` 无分片、端口固定 1（与 8100 冲突）、
+    需软盘安装；OC-Sockets 的 SDP 与整个 socket 库耦合。故只移植设计。
+
 - **keepalive（必需品，非优化项）**：客户端空闲期每 10s 发 ping；连续 3 次无回复
   → `h.alive=false`，后续 op 直接返回 `{ok=false, offline=true,
   err="REMOTE_OFFLINE"}`（不再干等超时）。服务器侧无需动作（事件循环等消息
