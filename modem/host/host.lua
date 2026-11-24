@@ -40,7 +40,7 @@ local process = require("process")
 -- 墙钟辅助 (坑 #1: os.clock 是 CPU 时间)
 -- 2026-11-24 内聚审计: 走共享 clock 模块（与 client 同源），
 -- 由 scripts/build_ocremote.py 内联。
-local clock = require("ocremote.clock")
+local clock = require("shared.clock")
 local computer_uptime = clock.now
 local function computer_address() return computer.address() end
 local function computer_freeMemory() return computer.freeMemory() end
@@ -223,7 +223,7 @@ local AUTH_TOKEN = ""
 -- —— 传输层约束泄漏到协议层，换传输就要改协议代码。
 -- 现由 src/shared/ocremote/transport.lua 按「传输类型 + 可用内存/磁盘」
 -- 计算。modem profile 的 3800 由来见该模块注释（8192 单包 + 转义 2x）。
-local transport = require("ocremote.transport")
+local transport = require("shared.transport")
 local TP = transport.detect({ kind = "modem", dir = "/home" })
 
 local CHUNK = TP.chunk_size            -- 走线块的原始**字节**上限
@@ -263,8 +263,8 @@ local EXEC_OUTPUT_MAX = TP.exec_output_max  -- per stream (out / err 各自)
 -- 任何一侧单独改动都会造成静默的解析错位。现抽到 src/shared/ocremote/wire.lua,
 -- 由 scripts/build_ocremote.py 内联进单文件产物（机器人 package.path 不可靠,
 -- 不能运行时 require）。
-local wire = require("ocremote.wire")
-local files = require("ocremote.files")
+local wire = require("shared.wire")
+local files = require("shared.files")
 local escape = wire.escape
 local unescape = wire.unescape
 local split_envelope = wire.split_envelope
@@ -1088,7 +1088,7 @@ local function get_info_payload()
     .. "|freeMem=" .. tostring(computer_freeMemory())
     .. "|totalMem=" .. tostring(computer_totalMemory())
     .. "|components=" .. table.concat(comps, ",")
-    .. "|pd=ocremote/6.0"
+    .. "|pd=modem/6.0"
 end
 
 -- ── 主循环 ───────────────────────────────────────────────────────

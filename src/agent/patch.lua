@@ -41,7 +41,7 @@ local M = {}
 -- 与 ocremote 两端同源（此前三处各写一份，agent 有 realTime 回退而
 -- ocremote 没有 —— 已统一为 agent 的完整链）。
 -- 单文件构建时由 scripts/build_single.lua 内联；多文件布局直接 require。
-local clock = require("ocremote.clock")
+local clock = require("shared.clock")
 M.now = clock.now
 
 -- ── P4: 协作式让出闸门（OpenOS 看门狗）────────────────────────

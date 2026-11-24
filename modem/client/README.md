@@ -1,16 +1,16 @@
-# remote_client — 主控侧远控客户端库（v6-only）
+# modem/client — 游戏内局域网远控客户端库（v6-only）
 
-游戏机（主控机）侧的远控客户端库，配合机器人侧 `remote_debug/remote_host.lua`
+游戏机（主控机）侧的远控客户端库，配合机器人侧 `modem/host/host.lua`
 （v6，端口 8100）使用。设计文档：`docs/REMOTE_PROTOCOL.md`。
 
 ## 部署
 
-主控机：`/home/remote_client.lua`（直接经 `tools/remote_server.py --lua`
+主控机：`/home/client.lua`（直接经 `tools/remote_server.py --lua`
 hex 分块写入 + 回读校验 + 现场 `loadfile`，2026-09-14 已部署）。
 
 ## v6 状态
 
-v6 服务器（`remote_debug/remote_host.lua`，端口 8100）已实现、部署于机器人
+v6 服务器（`modem/host/host.lua`，端口 8100）已实现、部署于机器人
 `/home/remote_host.lua`、真机验收通过（PASS 11/11，见 `docs/REMOTE_PROTOCOL.md`
 §4）。v5（端口 8001）已于 2026-09-14 废弃（见 `docs/REMOTE_PROTOCOL.md` 状态节），
 本客户端现仅对接 v6。
@@ -18,7 +18,7 @@ v6 服务器（`remote_debug/remote_host.lua`，端口 8100）已实现、部署
 ## 用法
 
 ```lua
-local remote = dofile("/home/remote_client.lua")
+local remote = dofile("/home/client.lua")
 local h, err = remote.connect("84f13777-676d-4c8d-b608-6f5f1346b602",
                   {modem = "3272384f-0749-4530-8b60-73eaf963d3ed", port = 8100})
 assert(h, err)

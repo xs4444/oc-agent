@@ -1,29 +1,29 @@
 #!/usr/bin/env python3
 """
-build_ocremote.py — 把 src/shared/ocremote/*.lua 内联进 ocremote 单文件产物。
+build_modem.py — 把 src/shared/shared/*.lua 内联进 modem 单文件产物。
 
 为什么需要（2026-11-24 内聚审计）
 ────────────────────────────────
 协议原语（escape/unescape/split_envelope/split_first）此前在
-remote_debug/remote_host.lua 与 remote_client/remote_client.lua 里
-**逐字重复**。抽成 src/shared/ocremote/wire.lua 后，两端必须仍能部署为
+modem/host/host.lua 与 modem/client/client.lua 里
+**逐字重复**。抽成 src/shared/shared/wire.lua 后，两端必须仍能部署为
 **单文件** —— 因为机器人的 package.path 缺 ./lib/?.lua（HANDOFF.md 记录），
 运行时 require 不可靠。
 
-做法：源码里写 `local wire = require("ocremote.wire")`，构建时把该 require
+做法：源码里写 `local wire = require("shared.wire")`，构建时把该 require
 替换成内联的模块实现（`local wire = (function() ... end)()`）。
 
 用法
 ────
-    python3 scripts/build_ocremote.py            # 构建两个产物
-    python3 scripts/build_ocremote.py --check    # 只校验，不写盘
+    python3 scripts/build_modem.py            # 构建两个产物
+    python3 scripts/build_modem.py --check    # 只校验，不写盘
 
 产物
 ────
-    dist/remote_host.lua      ← remote_debug/remote_host.lua + 内联
-    dist/remote_client.lua    ← remote_client/remote_client.lua + 内联
+    dist/host.lua      ← modem/host/host.lua + 内联
+    dist/client.lua    ← modem/client/client.lua + 内联
 
-注意：产物是**部署用**的；仓库里的 remote_debug/remote_host.lua 等仍是
+注意：产物是**部署用**的；仓库里的 modem/host/host.lua 等仍是
 源码（含 require）。真机部署时推 dist/ 里的文件。
 """
 import argparse
@@ -32,21 +32,21 @@ import re
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SHARED_DIR = os.path.join(ROOT, "src", "shared", "ocremote")
+SHARED_DIR = os.path.join(ROOT, "src", "shared", "shared")
 DIST_DIR = os.path.join(ROOT, "dist")
 
 # 需要内联的共享模块（模块名 → 文件名）
 SHARED_MODULES = {
-    "ocremote.wire": "wire.lua",
-    "ocremote.clock": "clock.lua",
-    "ocremote.files": "files.lua",
-    "ocremote.transport": "transport.lua",
+    "shared.wire": "wire.lua",
+    "shared.clock": "clock.lua",
+    "shared.files": "files.lua",
+    "shared.transport": "transport.lua",
 }
 
 # 构建目标：源文件 → 产物名
 TARGETS = [
-    ("remote_debug/remote_host.lua", "remote_host.lua"),
-    ("remote_client/remote_client.lua", "remote_client.lua"),
+    ("modem/host/host.lua", "host.lua"),
+    ("modem/client/client.lua", "client.lua"),
 ]
 
 
@@ -62,7 +62,7 @@ def inline_module(src, mod_name, mod_src):
     """把 `require("<mod_name>")` 替换成内联 IIFE。
 
     匹配形式：
-        local X = require("ocremote.wire")
+        local X = require("shared.wire")
         local X = require('ocremote.wire')
     替换为：
         local X = (function() <mod_src> end)()
@@ -77,7 +77,7 @@ def inline_module(src, mod_name, mod_src):
         indented = "\n".join("  " + line if line.strip() else line
                              for line in mod_src.splitlines())
         return (f"{prefix}(function()\n"
-                f"  -- ── inlined {mod_name} (build_ocremote.py) ──\n"
+                f"  -- ── inlined {mod_name} (build_modem.py) ──\n"
                 f"{indented}\n"
                 f"end)()")
 
@@ -126,7 +126,7 @@ def main():
     ap.add_argument("--check", action="store_true", help="只校验，不写盘")
     args = ap.parse_args()
 
-    print("build_ocremote: inlining shared modules")
+    print("build_modem: inlining shared modules")
     ok = True
     for src_rel, out_name in TARGETS:
         if not build_one(src_rel, out_name, args.check):

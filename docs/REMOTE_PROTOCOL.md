@@ -1,6 +1,9 @@
-# ocremote — 游戏内局域网远控协议（remote_debug v5.x → v6）
+# modem — 游戏内局域网远控协议（remote_debug v5.x → v6）
 
-> **正式名**：`ocremote`（协议标识 `pd=ocremote/6.0`）。
+> **正式名**：`modem`（协议标识 `pd=modem/6.0`）。
+> 命名说明（2026-11-25 修正）：本协议是**游戏内局域网**通道（modem 8100），
+> 故叫 `modem`。跨出游戏的通道（internet + 隧道 + long-poll）叫 `ocremote`，
+> 见 `docs/OCREMOTE.md`。
 > 早期文档曾用别名 "OC-SSH"，已废弃 —— 该名暗示 ssh 的加密/PTY 能力，
 > 而本协议两者都没有（明文 modem 传输、无交互终端）。
 > 定位：与 `agent`（L2 智能层）并列的 **L3 远控层**。
@@ -27,7 +30,7 @@
    语义，winner-take-all 而非 ~50/50）。实测：port-8001 守护 0/40 回复、port-8100
    守护 40/40。保留 v5 还被迫引入 `thread.create` 启动器 hack，其缺失的 `detach()`
    让进程永久卡在 `join`，杀死 v5 通道并阻塞 console。
-5. **无外部消费者**：唯一客户端是本仓库 `remote_client/remote_client.lua`，与服务器
+5. **无外部消费者**：唯一客户端是本仓库 `modem/client/client.lua`，与服务器
    同仓同发——"兼容"无对象。
 
 v6 真机验收：`/home/e2e_v6.lua` → `PASS 11/11 | ALL GREEN`（T1 ping … T11 cancel）。
@@ -95,7 +98,7 @@ autostart 现为 **rc 服务**（`/etc/rc.d/remoted.lua`，`rc remoted enable`�
   / `ok|(empty file)`）；`write`/`delete` 加 `remote: ` 前缀；exec 追加
   `2>&1` 捕获 stderr；`fs.remove or fs.delete` 跨版本。+ 主控 agent
   `http.get` 一等导出（v0.3.127）。
-- **Phase 1（本文档交付）**：主控侧 `remote_client/remote_client.lua` 客户端
+- **Phase 1（本文档交付）**：主控侧 `modem/client/client.lua` 客户端
   库——包装现有 v5.2 一次性协议，提供结构化结果（`{ok, code, out, err,
   offline, truncated}`）+ 全墙钟超时 + 显式 `offline`。机器人侧不动（继续
   跑 v5.2）。**LLM 以后只写 `h:exec(...)`，不再现场发明 modem 框架代码。**
@@ -108,9 +111,9 @@ autostart 现为 **rc 服务**（`/etc/rc.d/remoted.lua`，`rc remoted enable`�
 
 ## 4. v6 协议规范（v6.0 已实现 + 真机验收通过）
 
-状态（真机，2026-09-14）：v6.0 已实现（`remote_debug/remote_host.lua`，
+状态（真机，2026-09-14）：v6.0 已实现（`modem/host/host.lua`，
 16164 字节，与部署的 `/home/remote_host.lua` 逐字节一致）、已部署、已验收——
-`/home/e2e_v6.lua` 报告 `PASS 11/11 | ALL GREEN`（T1 ping、T2 info pd=ocremote/6.0、
+`/home/e2e_v6.lua` 报告 `PASS 11/11 | ALL GREEN`（T1 ping、T2 info pd=modem/6.0、
 T3 exec 简单、T4 exec 大输出、T5 exec 管道、T6 exec 失败、T7 write+read 小、
 T8 write+read 大（50KB）、T9 delete、T10 offline、T11 cancel）。以下规范与
 实现一致；唯一偏差是 `info` 的 `oc=` 字段（见下）。
@@ -121,9 +124,9 @@ T8 write+read 大（50KB）、T9 delete、T10 offline、T11 cancel）。以下�
   v5.2 write（`\\`、`\|`）。
 - **ops**：
   - `ping` → `v6|id|pong|ok`
-  - `info` → `v6|id|info|ok|id=..|uptime=..|freeMem=..|totalMem=..|components=..|pd=ocremote/6.0`
+  - `info` → `v6|id|info|ok|id=..|uptime=..|freeMem=..|totalMem=..|components=..|pd=modem/6.0`
     （实际实现 `remote_debug/remote_host.lua:353-365` `get_info_payload()`，
-    止于 `pd=ocremote/6.0`，**无 `oc=` 字段**：`require("opencomputers")` 真机不可用
+    止于 `pd=modem/6.0`，**无 `oc=` 字段**：`require("opencomputers")` 真机不可用
     （`oc_require=false`），`oc=<version>` 未实现）
   - `exec|<cmd>` → 服务器跑 `cmd > /home/rh_out_<id> 2> /home/rh_err_<id>`
     （真流分离）→ 若干 `v6|id|exec_chunk|ok|out|<≤7000B>` +
@@ -148,13 +151,13 @@ T8 write+read 大（50KB）、T9 delete、T10 offline、T11 cancel）。以下�
     `No matches for '<pattern>' in <root>`。遍历上限 2000 项 / 深度 6
     （防 1MB 机器 OOM）。
     - ★ 这三个 op 是 2026-11-24 内聚审计新增：agent 有
-      edit_file/append_file/search_files，而 ocremote 只有 read/write/
+      edit_file/append_file/search_files，而 modem 只有 read/write/
       delete —— 机器人上做不了"精确替换一行"，只能整文件重写。
-      实现抽到 `src/shared/ocremote/files.lua`，两端各自内联。
+      实现抽到 `src/shared/shared/files.lua`，两端各自内联。
   - `lua|<script>` → **在守护进程内执行 Lua 脚本**（同进程，非子进程）。
     回 `v6|id|lua_ok|ok|<tostring(返回值)>` / `v6|id|lua_err|err|<错误>`。
     - ★ 为什么必须有（2026-11-24）：agent 侧早有 `lua` op
-      （`src/agent/remote.lua:382`），ocremote 却没有 —— 同一项目能力倒退。
+      （`src/agent/remote.lua:382`），modem 却没有 —— 同一项目能力倒退。
       而 `exec` **不能替代**：它走 `shell.execute` 起**子进程**，子进程有
       独立 Lua VM，拿不到守护的组件绑定。
     - 没有它，机器人操作只能一次一个 op（每次 modem 往返 ~50ms 游戏
@@ -203,7 +206,7 @@ T8 write+read 大（50KB）、T9 delete、T10 offline、T11 cancel）。以下�
 传输层：chunk_size / max_frame / 并发数        ← 随传输而变
 ```
 
-**`src/shared/ocremote/transport.lua`**：
+**`src/shared/shared/transport.lua`**：
 
 | 常量 | 来源 | 换传输会变 | 1MB 基线 | 4MB 实测 |
 |---|---|---|---|---|
@@ -294,7 +297,7 @@ OC 的盘只有 1-4MB，任何无上限的持久化都会撑满盘导致系统�
 ```lua
 local h = remote.connect(remote_addr, {port=8100, op_timeout=30})
 h:ping()  → {ok=true} | {ok=false, offline=true}
-h:info()  → {ok=true, info="id=..|uptime=..|freeMem=..|totalMem=..|components=..|pd=ocremote/6.0"}
+h:info()  → {ok=true, info="id=..|uptime=..|freeMem=..|totalMem=..|components=..|pd=modem/6.0"}
 h:exec(cmd, timeout_s?) → {ok=true, code=0, out=..., stderr=...}   -- 流式，无截断
                         | {ok=false, code=1, err=..., out=..., stderr=...}
                         | {ok=false, offline=true, err="REMOTE_OFFLINE (no reply within Ns)"}
@@ -348,7 +351,7 @@ v6 每条回复回显消息 id（§4），客户端按 id 分流——**无 `tru
 现场 `loadfile`）。推真机的文件必须提交本仓库（AGENTS.md）。
 
 实际部署状态（真机，2026-09-14）：v6 服务器在机器人 `/home/remote_host.lua`
-（16164 字节，与本仓库 `remote_debug/remote_host.lua` 逐字节一致），**不在软盘**；
+（16164 字节，与本仓库 `modem/host/host.lua` 逐字节一致），**不在软盘**；
 软盘 `/mnt/3e9/remote_debug.lua`（v5.2.2）随 v5 废弃同步删除，`/mnt/3e9/remote_host.lua`
 不存在。
 
@@ -540,7 +543,7 @@ v6 每条回复回显消息 id（§4），客户端按 id 分流——**无 `tru
     **凡是非 ASCII 内容（中文注释、emoji、GTNH 的本地化名）经 v6 传输即损坏。**
 
     **修复**：服务端全部 `io.open` 加 `b`（`"rb"`/`"wb"`/`"ab"`）；
-    `remote_debug/remote_host.lua` 现为 6/6 二进制模式。
+    `modem/host/host.lua` 现为 6/6 二进制模式。
     **部署此类修复时的注意**：损坏的那条路径正是修复本身要走的路径，
     故须用**纯 ASCII 的 hex 摆渡**（hex 字符集是 ASCII，规避该缺陷），
     在机器人侧解码 + `loadfile` 编译校验 + 逐字节 bytesum 比对后再替换。

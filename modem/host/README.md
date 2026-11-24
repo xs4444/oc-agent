@@ -1,7 +1,7 @@
 # 无线远程调试（agent 自制）
 
-在**目标 bot**（有 modem 的机器）上运行的纯文本 modem 远控程序（`ocremote`
-协议，`pd=ocremote/6.0`），主控机通过 modem 端口 `8100` 发 `v6|<id>|<op>|<payload>` 指令
+在**目标 bot**（有 modem 的机器）上运行的纯文本 modem 远控程序（`modem`
+协议，`pd=modem/6.0`），主控机通过 modem 端口 `8100` 发 `v6|<id>|<op>|<payload>` 指令
 （`ping`/`info`/`exec`/`read`/`write`/`delete`/`cancel`/`auth`/`write_chunk`），
 接收返回。刻意用纯文本协议（避免 OC 的 JSON 解析 bug）。v5（端口 8001）已于
 2026-09-14 废弃（见 `docs/REMOTE_PROTOCOL.md` 状态节）。

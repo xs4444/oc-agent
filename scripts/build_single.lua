@@ -37,12 +37,12 @@ local MODULES = {
   "agent.tui",
 }
 
--- Shared modules (src/shared/<dots→slashes>.lua) — 与 ocremote 两端共用。
+-- Shared modules (src/shared/<dots→slashes>.lua) — 与 modem 两端共用。
 -- 2026-11-24 内聚审计: 墙钟回退链此前在 agent/patch.lua 与 ocremote 两端
 -- 各写一份且不一致（agent 有 realTime 回退，ocremote 没有）。现统一到
--- src/shared/ocremote/clock.lua，agent 与 ocremote 都 require 它。
+-- src/shared/shared/clock.lua，agent 与 modem 都 require 它。
 local SHARED_MODULES = {
-  "ocremote.clock",
+  "shared.clock",
 }
 
 -- Tool plugin modules (same canonical order as agent.tools BUILTIN).

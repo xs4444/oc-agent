@@ -40,12 +40,12 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 VM_DIR = os.path.expanduser(os.environ.get("OCVM_DIR", "~/oc-test/ocvm"))
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[a-zA-Z]")
 
-SERVER_SCRIPT = """local ok, err = pcall(dofile, "/remote_host.lua")
+SERVER_SCRIPT = """local ok, err = pcall(dofile, "/host.lua")
 if not ok then print("HOST_FAIL:" .. tostring(err)) end
 """
 
 CLIENT_SCRIPT = r"""package.path = "/?.lua;" .. package.path
-local remote = dofile("/remote_client.lua")
+local remote = dofile("/client.lua")
 local discover = dofile("/discover.lua")
 
 local hosts = discover.scan({ timeout = 4 })
@@ -214,9 +214,9 @@ def main():
 
     hdd_a = find_hdd("tmp_diskA")
     hdd_b = find_hdd("tmp_diskB")
-    shutil.copy(os.path.join(REPO, "dist/remote_host.lua"), hdd_a)
-    shutil.copy(os.path.join(REPO, "dist/remote_client.lua"), hdd_b)
-    shutil.copy(os.path.join(REPO, "remote_client/discover.lua"), hdd_b)
+    shutil.copy(os.path.join(REPO, "dist/host.lua"), hdd_a)
+    shutil.copy(os.path.join(REPO, "dist/client.lua"), hdd_b)
+    shutil.copy(os.path.join(REPO, "modem/client/discover.lua"), hdd_b)
     with open(os.path.join(hdd_a, "srv.lua"), "w") as f:
         f.write(SERVER_SCRIPT)
     with open(os.path.join(hdd_b, "disktest.lua"), "w") as f:

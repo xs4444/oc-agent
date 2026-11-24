@@ -6,22 +6,18 @@
 ## 一、三层
 
 ```
-┌──────────────────────────────────────────────────────────┐
-│ ocagent  （L2 智能层）                                    │
-│   跑在：游戏机                                            │
-│   职责：LLM 交互、TUI、会话、工具调用                      │
-│   传输：internet 卡 + SakuraFrp 隧道（long-poll）          │
-└────────────────────┬─────────────────────────────────────┘
-                     │ 只允许依赖 shared
-┌────────────────────▼─────────────────────────────────────┐
-│ ocremote （L3 远控层）                                    │
-│   跑在：机器人（服务端）+ 游戏机（客户端）                 │
-│   职责：远程执行、文件传输、硬件调用、主机发现             │
-│   传输：modem（8100）                                     │
-└────────────────────┬─────────────────────────────────────┘
-                     │ 只允许依赖 shared
-┌────────────────────▼─────────────────────────────────────┐
-│ shared   （共享原语）                                     │
+┌──────────────────────────┐   ┌──────────────────────────┐
+│ ocagent（跨游戏通道）     │   │ modem（游戏内局域网）     │
+│   跑在：游戏机            │   │   跑在：机器人 + 游戏机   │
+│   职责：LLM 交互、TUI、   │   │   职责：远程执行、文件、  │
+│         会话、工具调用    │   │         硬件、主机发现    │
+│   传输：internet + 隧道   │   │   传输：modem 8100        │
+│         （long-poll）     │   │                           │
+└────────────┬─────────────┘   └────────────┬─────────────┘
+             │ 只允许依赖 shared            │ 只允许依赖 shared
+             └──────────────┬───────────────┘
+┌───────────────────────────▼──────────────────────────────┐
+│ shared（共享原语，两层都用）                              │
 │   wire      转义 + 信封切分 + 帧解析                      │
 │   clock     墙钟（uptime → realTime → os.clock）          │
 │   files     edit / append / search                        │
@@ -30,19 +26,28 @@
 └──────────────────────────────────────────────────────────┘
 ```
 
+**关键**：`ocagent` 和 `modem` 是**并列**的两条通道，不是上下级。
+
+| 通道 | 连接 | 传输 | 文档 |
+|---|---|---|---|
+| **ocagent** | 游戏机 ↔ 宿主 | internet + 隧道 + long-poll | `docs/OCREMOTE.md` |
+| **modem** | 游戏机 ↔ 机器人 | modem 8100 | `docs/REMOTE_PROTOCOL.md` |
+
+**它们串联使用**（宿主 → 游戏机 → 机器人），但代码上互不依赖。
+
 ## 二、依赖规则
 
 | 层 | 可依赖 | 禁止依赖 |
 |---|---|---|
-| `ocagent` | `shared` | `ocremote` 的非 shared 模块 |
-| `ocremote` | `shared` | `ocagent`（机器人上没有 agent） |
+| `ocagent` | `shared` | `modem` 的非 shared 模块 |
+| `modem` | `shared` | `ocagent`（机器人上没有 agent） |
 | `shared` | 无（只用 OC 标准库） | 任何上层 |
 
 **检查**：`python3 scripts/check_deps.py`（CI 应跑）。
 
-**为什么 ocremote 不能依赖 agent**：
+**为什么 modem 不能依赖 agent**：
 - 机器人上**没有** `agent/` 目录（只有 `remote_host.lua` 单文件）
-- 会造成循环依赖（agent 的 `remote.lua` 是 ocremote 的同类组件）
+- 会造成循环依赖（agent 的 `remote.lua` 是 ocremote 通道的客户端，见 docs/OCREMOTE.md）
 
 ## 三、公开 API
 
@@ -76,7 +81,7 @@
 - `exec` → `io.popen` 起**子进程**，独立 Lua VM
 - `lua` → **同进程** `load()`，能操作 TUI/会话/组件
 
-### ocremote（`remote_debug/` + `remote_client/`）
+### modem（`modem/host/` + `modem/client/`）
 
 **协议 op**（14 个，端口 8100）：
 
@@ -96,7 +101,7 @@
 | 硬件 | `hw` → `hw_ok` / `hw_err` |
 | 认证 | `auth` |
 
-**客户端 API**（`remote_client.lua`，17 个方法 + 1 个模块函数）：
+**客户端 API**（`modem/client/client.lua`，17 个方法 + 1 个模块函数）：
 
 模块函数：`connect(addr, opts)`
 
@@ -106,7 +111,7 @@
 
 **发现**（`discover.lua`）：`scan({timeout})` / `scan_info({timeout})`
 
-### shared（`src/shared/ocremote/`）
+### shared（`src/shared/shared/`）
 
 | 模块 | 导出 |
 |---|---|
@@ -123,10 +128,10 @@
 | 源码 | 构建脚本 | 产物 | 部署到 |
 |---|---|---|---|
 | `src/agent/` | `scripts/build_single.lua` | `agent.lua` | 游戏机 |
-| `remote_debug/` | `scripts/build_ocremote.py` | `dist/remote_host.lua` | 机器人 |
-| `remote_client/` | `scripts/build_ocremote.py` | `dist/remote_client.lua` | 游戏机 |
+| `modem/host/` | `scripts/build_modem.py` | `dist/host.lua` | 机器人 |
+| `modem/client/` | `scripts/build_modem.py` | `dist/client.lua` | 游戏机 |
 
-**构建时内联**：源码写 `require("ocremote.wire")`，构建脚本把该 require
+**构建时内联**：源码写 `require("shared.wire")`，构建脚本把该 require
 替换成内联的 IIFE。产物里没有外部 require。
 
 **`dist/` 不入库**（`.gitignore`）—— 源码是真相，产物由构建生成。
@@ -136,7 +141,7 @@
 | 手段 | 命令 | 检查什么 |
 |---|---|---|
 | 依赖方向 | `python3 scripts/check_deps.py` | 层间依赖单向 |
-| 构建完整性 | `python3 scripts/build_ocremote.py --check` | 内联后语法有效 |
+| 构建完整性 | `python3 scripts/build_modem.py --check` | 内联后语法有效 |
 | 端到端 | `python3 tools/ocvm_*_test.py` | 8 个测试套件 |
 
 **测试套件**（全部在 ocvm 里跑，用 `dist/` 产物 = 部署形态）：

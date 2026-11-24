@@ -9,7 +9,7 @@ read/write/delete —— 机器人上做不了"精确替换一行"或"按模式�
 只能整文件重写（1MB 内存下很贵）。
 
 但 ocremote 跑在机器人、agent 跑在游戏机，是不同机器不同 VM，无法
-require agent 的模块。故把三个纯文件操作抽到 src/shared/ocremote/files.lua，
+require agent 的模块。故把三个纯文件操作抽到 src/shared/shared/files.lua，
 两端各自内联。
 
 本测试验证：
@@ -41,12 +41,12 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 VM_DIR = os.path.expanduser(os.environ.get("OCVM_DIR", "~/oc-test/ocvm"))
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[a-zA-Z]")
 
-SERVER_SCRIPT = """local ok, err = pcall(dofile, "/remote_host.lua")
+SERVER_SCRIPT = """local ok, err = pcall(dofile, "/host.lua")
 if not ok then print("HOST_FAIL:" .. tostring(err)) end
 """
 
 CLIENT_SCRIPT = """package.path = "/?.lua;" .. package.path
-local remote = dofile("/remote_client.lua")
+local remote = dofile("/client.lua")
 local discover = dofile("/discover.lua")
 
 local hosts = discover.scan({ timeout = 4 })
@@ -207,9 +207,9 @@ def main():
 
     hdd_a = find_hdd("tmp_foA")
     hdd_b = find_hdd("tmp_foB")
-    shutil.copy(os.path.join(REPO, "dist/remote_host.lua"), hdd_a)
-    shutil.copy(os.path.join(REPO, "dist/remote_client.lua"), hdd_b)
-    shutil.copy(os.path.join(REPO, "remote_client/discover.lua"), hdd_b)
+    shutil.copy(os.path.join(REPO, "dist/host.lua"), hdd_a)
+    shutil.copy(os.path.join(REPO, "dist/client.lua"), hdd_b)
+    shutil.copy(os.path.join(REPO, "modem/client/discover.lua"), hdd_b)
     with open(os.path.join(hdd_a, "srv.lua"), "w") as f:
         f.write(SERVER_SCRIPT)
     with open(os.path.join(hdd_b, "fotest.lua"), "w") as f:

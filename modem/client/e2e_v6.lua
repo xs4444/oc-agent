@@ -32,9 +32,9 @@ end
 local p = h:ping()
 record("T1 ping", p.ok, tostring(p.err))
 
--- T2 info (pd=ocremote/6.0)
+-- T2 info (pd=modem/6.0)
 local inf = h:info()
-record("T2 info pd=ocremote/6.0", inf.ok and inf.pd == "ocremote/6.0", "pd=" .. tostring(inf.pd))
+record("T2 info pd=modem/6.0", inf.ok and inf.pd == "modem/6.0", "pd=" .. tostring(inf.pd))
 
 -- T3 exec 简单命令 (写脚本文件, lua 不支持 -e)
 do

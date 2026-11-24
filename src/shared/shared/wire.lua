@@ -13,7 +13,7 @@
 --   remote_client.lua），不能 require 外部模块（机器人的
 --   package.path 缺 ./lib/?.lua，HANDOFF.md 有记录）。
 --   故本模块由 scripts/build_ocremote.lua **内联**进单文件产物；
---   源码里 require("ocremote.wire")，构建后变成内联代码。
+--   源码里 require("shared.wire")，构建后变成内联代码。
 --
 -- 转义规则（与 v5.2 write 一致，勿改）：
 --   先 \\ 后 \|  —— 顺序要紧。反过来的话 "\\|" 会被误判为

@@ -38,8 +38,8 @@ def main():
     ok &= run([sys.executable, "scripts/check_deps.py"], "依赖方向检查")
 
     # 2. ocremote 构建（内联 + 语法校验）
-    ok &= run([sys.executable, "scripts/build_ocremote.py", "--check"],
-              "ocremote 构建校验")
+    ok &= run([sys.executable, "scripts/build_modem.py", "--check"],
+              "modem 构建校验")
 
     # 3. agent 单文件构建（会写 agent.lua，但语法校验在脚本内部）
     ok &= run(["lua5.3", "scripts/build_single.lua"], "agent 单文件构建")

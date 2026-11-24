@@ -59,7 +59,7 @@ local M_h = {}  -- handle 方法表（__index）
 -- 与 host 侧同源（src/shared/ocremote/transport.lua）。客户端按自己的
 -- 可用内存/磁盘算，但 chunk_size 必须与对端一致 —— 故 modem profile
 -- 固定 3800（8192 单包 + 转义 2x，见 transport.lua 注释）。
-local transport = require("ocremote.transport")
+local transport = require("shared.transport")
 local TP = transport.detect({ kind = "modem", dir = "/home" })
 
 local V6_CHUNK = TP.chunk_size  -- 原始**字节**上限; escape 最坏 2x
@@ -116,8 +116,8 @@ end
 -- ── 线上格式原语（共享模块，构建时内联）────────────────────────
 -- 2026-11-24 内聚审计: 与 remote_host.lua 逐字重复, 现抽到
 -- src/shared/ocremote/wire.lua, 由 scripts/build_ocremote.py 内联。
-local wire = require("ocremote.wire")
-local clock = require("ocremote.clock")
+local wire = require("shared.wire")
+local clock = require("shared.clock")
 local v6_escape = wire.escape
 local v6_unescape = wire.unescape
 local v6_split_envelope = wire.split_envelope
@@ -360,7 +360,7 @@ function M_h:ping()
 end
 
 -- info → {ok=true, info="id=..|..|pd=<版本>", pd=<版本?>}  (pd 形如 ocremote/6.0)
--- pd 字段: v6 服务器回 pd=ocremote/6.0。缓存 self._pd。
+-- pd 字段: v6 服务器回 pd=modem/6.0。缓存 self._pd。
 function M_h:info()
   local id = v6_next_id(self)
   local ok, err = v6_send(self, string.format("v6|%d|info|", id))

@@ -14,14 +14,14 @@ check_deps.py — 模块边界检查（防回归）。
         ↓ 不依赖任何上层
 
 **禁止的依赖**：
-  - ocremote → agent   （机器人上没有 agent，且会造成循环）
+  - modem    → agent   （机器人上没有 agent，且会造成循环）
   - shared   → agent   （shared 必须是最底层）
-  - shared   → ocremote 的非 shared 模块
-  - agent    → ocremote 的非 shared 模块（agent 只能用 shared）
+  - shared   → modem 的非 shared 模块
+  - agent    → modem 的非 shared 模块（agent 只能用 shared）
 
 **允许的依赖**：
   - agent    → shared
-  - ocremote → shared
+  - modem    → shared
   - shared   → 无（只用 OC 标准库）
 
 用法:
@@ -38,20 +38,20 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # 各层的源码目录
 LAYERS = {
     "agent": [os.path.join(ROOT, "src", "agent")],
-    "ocremote": [
-        os.path.join(ROOT, "remote_debug"),
-        os.path.join(ROOT, "remote_client"),
+    "modem": [
+        os.path.join(ROOT, "modem", "host"),
+        os.path.join(ROOT, "modem", "client"),
     ],
     "shared": [os.path.join(ROOT, "src", "shared")],
 }
 
 # shared 模块的命名空间前缀
-SHARED_PREFIX = "ocremote."
+SHARED_PREFIX = "shared."
 
 # 允许的依赖：层 → 可依赖的层
 ALLOWED = {
     "agent": {"shared"},
-    "ocremote": {"shared"},
+    "modem": {"shared"},
     "shared": set(),
 }
 
@@ -68,7 +68,7 @@ def classify(module_name):
         rest = module_name[len(SHARED_PREFIX):]
         if rest in ("wire", "clock", "files", "transport"):
             return "shared"
-        return "ocremote"
+        return "modem"
     return None
 
 
@@ -120,7 +120,7 @@ def main():
         print(f"\n{len(violations)} VIOLATION(S):")
         for rel, mod, src_layer, dst_layer in violations:
             print(f"  FAIL {rel}: {src_layer} -> {dst_layer}  (require \"{mod}\")")
-        print("\n依赖方向必须单向：agent/ocremote -> shared，shared 不依赖上层。")
+        print("\n依赖方向必须单向：agent/modem -> shared，shared 不依赖上层。")
         return 1
 
     print("OK: dependency directions are clean")
