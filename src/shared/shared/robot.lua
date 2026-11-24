@@ -31,11 +31,16 @@
 --       (boolean, string) —— 有东西吗 + 是什么（方块名或实体名）
 --   - **位置/朝向不在 robot 组件上**，在**导航升级卡**：
 --       server/component/UpgradeNavigation.scala
---       getPosition() → (x, y, z) 三个数
+--       getPosition() → (x, y, z) 三个数，**或 (nil, "out of range")**
 --       getFacing()   → 朝向（sides 常量）
 --       getRange()    → 范围
---       findWaypoints(range, y) → 路点列表
+--       findWaypoints(range) → 路点列表
 --     没有导航卡时 state() 的 pos/facing 为 nil（不报错）。
+--
+--   ★ 坐标语义（ocdoc 实证，wiki/reference/component/component_navigation.txt）：
+--     getPosition() 返回的是**相对坐标** —— 相对于制作升级卡时用的地图中心，
+--     **不是世界坐标**。超出地图范围时返回 (nil, "out of range")。
+--     要世界坐标必须自己加地图原点偏移（原点需玩家记录）。
 --
 -- 部署形态：由 scripts/build_modem.py 内联进 host 单文件产物。
 -- ═══════════════════════════════════════════════════════════════
@@ -95,14 +100,27 @@ function M.make(robot, opts)
     local st = {}
 
     -- 位置/朝向（导航升级卡）
+    --
+    -- ★ 语义（ocdoc 实证，wiki/reference/component/component_navigation.txt）：
+    --   getPosition() → (x, y, z) 或 **(nil, "out of range")**
+    --     **相对坐标**：相对于制作升级卡时用的地图中心，不是世界坐标。
+    --     超出地图范围时返回 nil + "out of range" —— 必须处理，否则
+    --     st.pos 会变成 {x=nil, y="out of range", z=nil} 这种垃圾。
+    --   getFacing() → sides 常量（数字）
+    --   getRange()  → 有效范围（|x| 或 |z| 超过它就 getPosition 失败）
     local ok_nav, nav = pcall(function() return component.navigation end)
     if ok_nav and nav then
       local ok_p, x, y, z = pcall(nav.getPosition)
-      if ok_p and x then st.pos = { x = x, y = y, z = z } end
+      if ok_p and type(x) == "number" and type(y) == "number" and type(z) == "number" then
+        st.pos = { x = x, y = y, z = z }
+      elseif ok_p and x == nil then
+        -- 超出范围：把原因带出去，别静默丢
+        st.pos_error = tostring(y or "out of range")
+      end
       local ok_f, facing = pcall(nav.getFacing)
-      if ok_f and facing then st.facing = facing end
+      if ok_f and type(facing) == "number" then st.facing = facing end
       local ok_r, range = pcall(nav.getRange)
-      if ok_r and range then st.range = range end
+      if ok_r and type(range) == "number" then st.range = range end
     end
 
     -- 燃料/能量（computer.energy，不是 robot 的）

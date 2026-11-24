@@ -1,6 +1,6 @@
 Filesystem API
 ============
-This library allows a general way of interacting with file system components. While each component is it's own "folder", these folders can be "mounted" somewhere into a global directory tree. This allows seamlessly interacting on multiple file system components. Not to be confused with the [[component:filesystem|Filesystem component]] with which this API works.
+This library allows a general way of interacting with file system components. While each component is its own "folder", these folders can be "mounted" somewhere into a global directory tree. This allows seamlessly interacting on multiple file system components. Not to be confused with the [[component:filesystem|Filesystem component]] with which this API works.
 
 - `filesystem.isAutorunEnabled(): boolean`  
   Returns whether autorun is currently enabled. If this is `true`, newly mounted file systems will be checked for a file named `autorun[.lua]` in their root directory. If such a file exists, it is executed.
@@ -73,3 +73,7 @@ When opening files directly via the file system API you will get a file stream, 
   The default value for the second parameter is 0, so `f:seek("set")` will reset the position to the start of the file, `f:seek("cur")` will return the current position in the file.
 - `file:write(str: value): boolean or nil, string`  
   Writes the specified data to the stream. Returns `true` on success, `nil` and an error message otherwise.
+
+Contents
+-----------
+{{page>api:contents&noheader&noeditbutton&nouser&nofooter}}

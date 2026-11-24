@@ -63,3 +63,108 @@ end
 - `computer.getDeviceInfo(): table`
 
   Returns a table of information about installed devices in the computer.
+
+
+Component
+----------------
+Every api from `computer` component.
+
+- `computer.getBootAddress():string|nil`
+  
+  Returns a address of `filesystem` that used to start OS. Interesting fact, function can return `nil` if OS running at standard [[item:floppy_disk|Floppy Disk]] in external [[block:disk_drive|Disk Drive]], if you don't need crash of your OS at external Floppy, use this hook from [[:luant|LuaNT 4.0]] Scroll down for hook. This only for other OS's that have own `init.lua`, in 1.8.9a, this function realised in [[item:eeprom|EEPROM (Lua BIOS)]].
+
+- `computer.setBootAddress(address:string)`
+  
+  Set boot address. Function provided by `bios.lua` in EEPROM, removing of EEPROM, make this function with `get` variant don't make anything.
+
+- `computer.getArchitecture():string`
+  
+  Returns architecture of CPU, can be "Lua 5.3/2".
+
+- `computer.setArchitecture(arch:string)`
+  
+  Method for set architecture? I don't know why computer have this, but...
+
+- `computer.getArchitectures():table`
+  
+  Returns list of architectures, for 1.8.9a is a `{"Lua 5.2", "Lua 5.3"}`
+
+- `computer.getProgramLocations():table`
+  
+  Return a `table`, in result we have 17 tables in table, every table of 17 is possible `1:filename, 2:loot_disk_id`, scroll down to see dump.
+
+Other methods for component same that in API
+
+Hook from LuaNT to load from external floppy:
+```lua
+local orig = computer.getBootAddress
+function computer.getBootAddress()
+    if orig()==nil then
+        if _G.CachedBootAddress~=nil then return _G.CachedBootAddress end
+        return component.proxy(component.disk_drive.media())
+    else
+        return orig()
+    end
+end
+
+_G.CachedBootAddress =computer.getBootAddress() -- don't crash OS if EEPROM removed from computer
+```
+
+Dump of Program Locations:
+```text
+[1970-01-25 02:14:16] 1:table: 00000000261fb260
+[1970-01-25 02:14:16]   1:dig
+[1970-01-25 02:14:20]   2:dig
+[1970-01-25 02:14:20] 2:table: 00000000261fa460
+[1970-01-25 02:14:24]   1:oppm
+[1970-01-25 02:14:24]   2:oppm
+[1970-01-25 02:14:27] 3:table: 00000000261fa7a0
+[1970-01-25 02:14:27]   1:md5sum
+[1970-01-25 02:14:31]   2:data
+[1970-01-25 02:14:31] 4:table: 00000000261faf60
+[1970-01-25 02:14:34]   1:maze
+[1970-01-25 02:14:34]   2:maze
+[1970-01-25 02:14:38] 5:table: 00000000261faea0
+[1970-01-25 02:14:38]   1:sha256sum
+[1970-01-25 02:14:42]   2:data
+[1970-01-25 02:14:42] 6:table: 00000000261fabe0
+[1970-01-25 02:14:45]   1:irc
+[1970-01-25 02:14:45]   2:irc
+[1970-01-25 02:14:49] 7:table: 00000000261fac20
+[1970-01-25 02:14:49]   1:deflate
+[1970-01-25 02:14:52]   2:data
+[1970-01-25 02:14:52] 8:table: 00000000261face0
+[1970-01-25 02:14:56]   1:gpg
+[1970-01-25 02:14:56]   2:data
+[1970-01-25 02:15:00] 9:table: 00000000261faee0
+[1970-01-25 02:15:00]   1:ifconfig
+[1970-01-25 02:15:03]   2:network
+[1970-01-25 02:15:03] 10:table: 00000000261fa4a0
+[1970-01-25 02:15:07]   1:ping
+[1970-01-25 02:15:07]   2:network
+[1970-01-25 02:15:10] 11:table: 00000000261fa820
+[1970-01-25 02:15:10]   1:base64
+[1970-01-25 02:15:14]   2:data
+[1970-01-25 02:15:14] 12:table: 00000000261fac60
+[1970-01-25 02:15:18]   1:route
+[1970-01-25 02:15:18]   2:network
+[1970-01-25 02:15:21] 13:table: 00000000261fa8e0
+[1970-01-25 02:15:21]   1:inflate
+[1970-01-25 02:15:25]   2:data
+[1970-01-25 02:15:25] 14:table: 00000000261fa920
+[1970-01-25 02:15:28]   1:arp
+[1970-01-25 02:15:28]   2:network
+[1970-01-25 02:15:32] 15:table: 00000000261fa960
+[1970-01-25 02:15:32]   1:opl-flash
+[1970-01-25 02:15:36]   2:openloader
+[1970-01-25 02:15:36] 16:table: 00000000261fafa0
+[1970-01-25 02:15:39]   1:build
+[1970-01-25 02:15:39]   2:builder
+[1970-01-25 02:15:43] 17:table: 00000000261fa4e0
+[1970-01-25 02:15:43]   1:refuel
+[1970-01-25 02:15:46]   2:generator
+```
+
+Contents
+-----------
+{{page>api:contents&noheader&noeditbutton&nouser&nofooter}}

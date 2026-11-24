@@ -26,3 +26,9 @@ The following functions are provided to allow basic UTF-8 handling:
   Returns the width of the entire string.
 - `unicode.wtrunc(value: string, count: number): string`  
   Truncates the given string up to but not including `count` width. If there are not enough characters to match the wanted width, the function errors.
+
+For example, these are used when files are opened in non-binary mode. The original string functions are used for files opened in binary mode.
+
+Contents
+-----------
+{{page>api:contents&noheader&noeditbutton&nouser&nofooter}}

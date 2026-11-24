@@ -59,3 +59,8 @@ Provides a simplified way of writing text to screens and reading user input, so 
   (new in OpenOS 1.6)
   
   Gets the address of the keyboard the terminal is accepting key events from.
+
+
+Contents
+-----------
+{{page>api:contents&noheader&noeditbutton&nouser&nofooter}}
