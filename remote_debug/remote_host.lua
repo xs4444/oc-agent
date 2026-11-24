@@ -218,9 +218,15 @@ local AUTH_TOKEN = ""
 --   只剩 3991 字节 (服务端仍报 size=7000) —— 转义后 14024B 超单包被静默截断;
 --   同一文件的纯 'a' 版本 7000B 完好。**纯 ASCII 也不例外**, 只要含 | 或 \。
 --   这与"非二进制模式"是两个独立成因, 症状相同(静默截断)。
-local CHUNK = 3800            -- 走线块的原始**字节**上限
-                              -- (escape 最坏 2x -> 线上 <= 7600 码元 + 信封,
-                              --  实测安全边界: 转义后 8001 码元 OK / 8021 截断)
+-- ── 传输参数（2026-11-25 架构审计：从协议层剥离）────────────────
+-- 此前 CHUNK/MAX_*/EXEC_OUTPUT_MAX 全部硬编码，且注释写明"为 modem 算的"
+-- —— 传输层约束泄漏到协议层，换传输就要改协议代码。
+-- 现由 src/shared/ocremote/transport.lua 按「传输类型 + 可用内存/磁盘」
+-- 计算。modem profile 的 3800 由来见该模块注释（8192 单包 + 转义 2x）。
+local transport = require("ocremote.transport")
+local TP = transport.detect({ kind = "modem", dir = "/home" })
+
+local CHUNK = TP.chunk_size            -- 走线块的原始**字节**上限
 
 -- ⚠ 二进制安全 (2026-09-15 实证修复): 所有 io.open 一律带 "b" (rb/wb/ab)。
 --   OpenOS 的 buffer 按 mode.b 决定 f:read(n) 的 n 是**字节**还是**字符**
@@ -231,10 +237,10 @@ local CHUNK = 3800            -- 走线块的原始**字节**上限
 --   完好, 机器人自校验 len=31500)。write 侧同理会劈开多字节字符 → U+FFFD。
 --   这正是本文件自身的注释被写坏(─ e29480 → efbfbd, 等长替换, size 校验查不出)
 --   的原因 —— 非 ASCII 内容经 v6 read/write 必损坏, 而本项目文件满是中文。
-local MAX_TRANSFERS = 4       -- 并发文件传输 (write 在飞)
-local MAX_EXECS = 4           -- 并发 exec
-local WRITE_GAP_TIMEOUT = 120 -- s, write_chunk 间隙超时 (墙钟)
-local MAX_WRITE_SIZE = 1048576  -- 单文件 1MB 上限 (流式落盘, RAM 无压力)
+local MAX_TRANSFERS = TP.max_transfers  -- 并发文件传输 (按内存缩放)
+local MAX_EXECS = TP.max_execs          -- 并发 exec (按内存缩放)
+local WRITE_GAP_TIMEOUT = TP.gap_timeout -- s, write_chunk 间隙超时 (墙钟)
+local MAX_WRITE_SIZE = TP.max_file      -- 单文件上限 (按内存/磁盘缩放)
 
 -- exec 输出上限（2026-11-25 磁盘风险修复）
 --
@@ -249,7 +255,7 @@ local MAX_WRITE_SIZE = 1048576  -- 单文件 1MB 上限 (流式落盘, RAM 无�
 --
 -- 取 256KB：足够容纳正常命令输出（ls/find/lua 脚本报错），又不会
 -- 在 1MB 盘上撑死。超限时截断并明确告知客户端。
-local EXEC_OUTPUT_MAX = 262144  -- 256KB per stream (out / err 各自)
+local EXEC_OUTPUT_MAX = TP.exec_output_max  -- per stream (out / err 各自)
 
 -- ── 线上格式原语（共享模块，构建时内联）────────────────────────
 -- 2026-11-24 内聚审计: escape/unescape/split_envelope/split_first 此前
@@ -265,8 +271,10 @@ local split_envelope = wire.split_envelope
 local split_first_unescaped = wire.split_first
 
 local function send_reply(sender, payload)
-  if #payload > 8000 then
-    payload = payload:sub(1, 8000)  -- 不应触发 (块 ≤7000B + 信封 < 8192B)
+  -- 单帧上限来自传输层（modem: 8000，tcp: 1MB）。
+  -- 2026-11-25: 此前硬编码 8000 —— 换传输后仍被限死。
+  if #payload > TP.max_frame then
+    payload = payload:sub(1, TP.max_frame)
   end
   pcall(component.invoke, modemAddr, "send", sender, PORT, payload)
 end
@@ -319,7 +327,9 @@ end
 
 -- 无 fs.move 的流式 move (块拷贝 + 删源, RAM 峰值 ~14KB)
 -- 本地操作, 不走线, 故可继续用较大块 (转义约束不适用)
-local LOCAL_COPY_CHUNK = 7000
+-- 本地文件拷贝的块大小。**与传输无关**（不过网），此前误抄成 7000
+-- （与 modem 的 7000 相近），实际应取内存友好的值。
+local LOCAL_COPY_CHUNK = 65536
 local function move_file(src, dst)
   local inf = assert(io.open(src, "rb"))
   local outf = assert(io.open(dst, "wb"))
@@ -408,7 +418,7 @@ end
 --
 -- 下限 4KB（再小没意义），上限 256KB（再大 1MB 机器必 OOM）。
 local LUA_MIN_BYTES = 4096
-local LUA_MAX_BYTES_CAP = 262144
+local LUA_MAX_BYTES_CAP = TP.lua_max_bytes
 local LUA_DEFAULT_TIMEOUT = 30  -- 默认 deadline（秒）
 
 -- 按当前可用内存算脚本/结果上限。每次调用现算（内存会变）。

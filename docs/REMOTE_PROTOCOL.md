@@ -191,6 +191,50 @@ T8 write+read 大（50KB）、T9 delete、T10 offline、T11 cancel）。以下�
       指数增长）。与 `hw` → `hw_ok`/`hw_err` 同一模式。
 - **并发上限**：同时 4 个文件传输（1MB RAM 约束）。
 
+### 传输层抽象（2026-11-25 架构审计）
+
+**问题**：`CHUNK = 3800` / `send_reply` 的 8000 截断 / `MAX_WRITE_SIZE` 等
+常量**硬编码**在协议代码里，注释写明"为 modem 算的" —— 传输层约束泄漏到
+协议层，换传输（internet 卡 + 隧道）就必须改协议代码。
+
+**分层**：
+```
+协议层：信封 v6|id|op|payload、转义、消息 ID   ← 与传输无关
+传输层：chunk_size / max_frame / 并发数        ← 随传输而变
+```
+
+**`src/shared/ocremote/transport.lua`**：
+
+| 常量 | 来源 | 换传输会变 | 1MB 基线 | 4MB 实测 |
+|---|---|---|---|---|
+| `chunk_size` | 传输单包 | ✅ | 3800 | 3800 |
+| `max_frame` | 传输单帧 | ✅ | 8000 | 8000 |
+| `gap_timeout` | 传输特性 | ✅ | 120s | 120s |
+| `max_file` | 内存+磁盘 | ⚠️ 部分 | 1MB | 4MB |
+| `max_transfers` | 内存 | ❌ | 4 | 8 |
+| `max_execs` | 内存+CPU | ❌ | 4 | 7 |
+| `exec_output_max` | 磁盘 | ❌ | 256KB | 1MB |
+| `lua_max_bytes` | 内存 | ❌ | 256KB | 1MB |
+
+**缩放公式**（`transport.resolve`）：
+- 内存倍数 `mult = free_mem / 1MB`（钳制 1..8）
+- `max_file` / `exec_output_max` / `lua_max_bytes` 线性 × mult
+- `max_transfers` / `max_execs` 按 `sqrt(mult)`（并发吃的是每路状态，非线性）
+- 磁盘约束：任何单文件/输出 ≤ `free_disk / 2`（否则一次操作就能写满盘）
+
+**modem profile 的 3800 由来**（实证，勿随意改）：
+OC `NetworkCard` 单包 8192B，payload 里 `|`/`\` 转义最坏 2x 膨胀：
+`2 * chunk_size + 信封(34B) <= 8192` → `chunk_size <= 4079`，取 3800。
+真机实测安全边界：转义后 8001 码元 OK / 8021 截断。
+⚠ 历史教训（2026-09-15）：7000 字节的 `|` 经 write_chunk 发送，服务端只
+收到 3991B —— 静默截断，且 size 校验查不出。
+
+**顺带修复**：
+- `LOCAL_COPY_CHUNK` 从 7000 → 65536。本地文件拷贝**不过网**，此前误抄
+  成与 modem 相近的值。
+- `info` 客户端补解析 `freeMem`/`totalMem`/`uptime`/`components` 字段。
+  此前只返回原始 info 串，调用方要自己正则匹配 —— 而动态上限需要 freeMem。
+
 ### 磁盘安全（2026-11-25 修复）
 
 OC 的盘只有 1-4MB，任何无上限的持久化都会撑满盘导致系统死亡。

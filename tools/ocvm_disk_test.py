@@ -63,18 +63,23 @@ local r = h:exec("echo hello_disk_test")
 chk("T1_normal", r.ok and tostring(r.out):find("hello_disk_test") ~= nil,
     "out=" .. tostring(r.out):gsub("\n", "|"):sub(1, 40))
 
--- T2: 大输出被截断（生成 ~600KB 输出，超 256KB 上限）
+-- T2: 大输出被截断。
+-- ★ 上限是**动态的**（transport.lua: exec_output_max = 256KB × 内存倍数）。
+--   4MB 机器 → 1MB 上限。故不能断言固定 256KB，要按实际上限判断。
+--   生成 ~2MB 输出（超 4MB 机器的 1MB 上限），验证被截断。
 -- ★ OpenOS 的 lua 不支持 -e（只能跑文件），故先写脚本再执行。
--- 2026-11-25 实证：`lua -e "..."` 返回 (false, nil) → "exec failed: nil"。
+--   2026-11-25 实证：`lua -e "..."` 返回 (false, nil) → "exec failed: nil"。
 h:write("/home/bigout.lua",
-  "for i=1,20000 do print(string.rep('X',30)) end")
-local r2 = h:exec("lua /home/bigout.lua", 120)
+  "for i=1,70000 do print(string.rep('X',30)) end")
+local r2 = h:exec("lua /home/bigout.lua", 180)
 local outlen = r2.ok and #tostring(r2.out) or 0
 local has_trunc = r2.ok and (tostring(r2.out):find("truncated") ~= nil
                              or tostring(r2.warn or ""):find("truncated") ~= nil)
-chk("T2_truncated", r2.ok and outlen > 0 and outlen <= 300000,
+-- 2MB 原始输出，截断后应 <= 1.3MB（4MB 机器上限 1MB + 提示文字）
+chk("T2_truncated", r2.ok and outlen > 0 and outlen <= 1300000 and has_trunc,
     "ok=" .. tostring(r2.ok) .. " outlen=" .. outlen
-    .. " err=" .. tostring(r2.err or r2.stderr):sub(1, 80))
+    .. " trunc=" .. tostring(has_trunc)
+    .. " err=" .. tostring(r2.err or r2.stderr):sub(1, 60))
 
 -- T3: 截断后磁盘仍有空间（守护心跳能写）
 local r3 = h:info()

@@ -40,6 +40,7 @@ SHARED_MODULES = {
     "ocremote.wire": "wire.lua",
     "ocremote.clock": "clock.lua",
     "ocremote.files": "files.lua",
+    "ocremote.transport": "transport.lua",
 }
 
 # 构建目标：源文件 → 产物名

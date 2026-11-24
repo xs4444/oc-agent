@@ -68,10 +68,22 @@ end
 local elapsed = computer.uptime() - t0
 print(string.format("T1_ELAPSED:%.2f done=%d", elapsed, done))
 
--- T2: 立刻发 5 个，看第 5 个是否 busy
+-- T2: 发「并发上限 + 1」个，看最后一个是否 busy。
+-- ★ 上限是**动态的**（transport.lua: max_execs = 4 × sqrt(内存倍数)）。
+--   1MB 机器 → 4，4MB 机器 → 8。故不能写死 5 个。
+--   从 info 的 freeMem 反推上限，与 transport.lua 的公式一致。
+local free_mem = 0
+local inf = h:info()
+if inf.ok and inf.freeMem then free_mem = tonumber(inf.freeMem) or 0 end
+local mult = free_mem / 1048576
+if mult < 1 then mult = 1 end
+if mult > 8 then mult = 8 end
+local cap = math.max(2, math.floor(4 * math.sqrt(mult)))
+print(string.format("T2_CAP:%d free_mem=%d", cap, free_mem))
+
 local busy = false
 local ids2 = {}
-for i = 1, 5 do
+for i = 1, cap + 1 do
   local id = remote._v6.next_id(h)
   remote._v6.send(h, string.format("v6|%d|exec|%s", id, remote._v6.escape("sleep 10")))
   ids2[i] = id
@@ -87,8 +99,8 @@ while computer.uptime() < deadline do
 end
 print("T2_BUSY_SEEN:" .. tostring(busy))
 
--- 清理
-for i = 1, 4 do h:cancel(ids2[i]) event.pull(0.2) end
+-- 清理（取消所有已发的）
+for i = 1, #ids2 do h:cancel(ids2[i]) event.pull(0.2) end
 event.pull(2)
 
 -- T3: 槽位释放后能再跑

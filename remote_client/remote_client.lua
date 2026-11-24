@@ -55,9 +55,15 @@ local M_h = {}  -- handle 方法表（__index）
 -- 分块上限必须按**转义后**线长算 (escape 最坏膨胀 2x):
 --   2*V6_CHUNK + 信封(约 34B) <= 8192  ->  V6_CHUNK <= 4079, 取 4000 留余量。
 -- 实证 (2026-09-15): 7000 字节的 '|' 经 write_chunk 发送, 服务端只收到 3991B。
-local V6_CHUNK = 3800           -- 原始**字节**上限; escape 最坏 2x -> 线上 <=7600 码元
-                               -- 实测安全边界: 转义后 8001 码元 OK / 8021 截断
-local V6_WRITE_MAX = 1048576    -- v6 单文件上限 (对齐服务器 MAX_WRITE_SIZE)
+-- ── 传输参数（2026-11-25 架构审计：从协议层剥离）────────────────
+-- 与 host 侧同源（src/shared/ocremote/transport.lua）。客户端按自己的
+-- 可用内存/磁盘算，但 chunk_size 必须与对端一致 —— 故 modem profile
+-- 固定 3800（8192 单包 + 转义 2x，见 transport.lua 注释）。
+local transport = require("ocremote.transport")
+local TP = transport.detect({ kind = "modem", dir = "/home" })
+
+local V6_CHUNK = TP.chunk_size  -- 原始**字节**上限; escape 最坏 2x
+local V6_WRITE_MAX = TP.max_file -- v6 单文件上限（按内存/磁盘缩放）
 local KEEPALIVE_INTERVAL = 10   -- s, 后台心跳周期
 local KEEPALIVE_MAX_MISSES = 3  -- 连续失帧 → _alive=false
 
@@ -378,7 +384,29 @@ function M_h:info()
   local raw_host = frame.payload:match("|host=([^|]*)")
   local host = raw_host and v6_unescape(raw_host) or nil
   self._host = host
-  return { ok = true, info = frame.payload, pd = self._pd, host = host }
+
+  -- 解析常用字段（2026-11-25：此前只返回原始 info 串，调用方要自己
+  -- 正则匹配 —— 而 transport.lua 的动态上限需要 freeMem，测试也要用）。
+  local function num(field)
+    local v = frame.payload:match("|" .. field .. "=([^|]*)")
+    return v and tonumber(v) or nil
+  end
+  local free_mem = num("freeMem")
+  local total_mem = num("totalMem")
+  local uptime = num("uptime")
+  if free_mem then self._free_mem = free_mem end
+  if total_mem then self._total_mem = total_mem end
+
+  return {
+    ok = true,
+    info = frame.payload,
+    pd = self._pd,
+    host = host,
+    freeMem = free_mem,
+    totalMem = total_mem,
+    uptime = uptime,
+    components = frame.payload:match("|components=([^|]*)"),
+  }
 end
 
 -- exec → {ok=true, code=0, out=..., stderr=..., truncated=false}
@@ -683,7 +711,7 @@ function M_h:lua(script, timeout)
   local timeout_s = timeout or self.op_timeout
 
   -- 小脚本单包直达；大脚本走分块（modem 单包 8192B，留信封余量取 3800）
-  local CHUNK = 3800
+  local CHUNK = V6_CHUNK
   if #script <= CHUNK then
     local id = v6_next_id(self)
     local ok, err = v6_send(self, string.format("v6|%d|lua|%s", id, v6_escape(script)))
