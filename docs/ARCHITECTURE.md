@@ -1,0 +1,165 @@
+# 架构：三层模块边界
+
+> 2026-11-25 定稿。此前三层边界模糊（传输参数混在协议代码里、agent 的
+> 工具只有 3/12 远程可达），本文档固化边界并给出防回归手段。
+
+## 一、三层
+
+```
+┌──────────────────────────────────────────────────────────┐
+│ ocagent  （L2 智能层）                                    │
+│   跑在：游戏机                                            │
+│   职责：LLM 交互、TUI、会话、工具调用                      │
+│   传输：internet 卡 + SakuraFrp 隧道（long-poll）          │
+└────────────────────┬─────────────────────────────────────┘
+                     │ 只允许依赖 shared
+┌────────────────────▼─────────────────────────────────────┐
+│ ocremote （L3 远控层）                                    │
+│   跑在：机器人（服务端）+ 游戏机（客户端）                 │
+│   职责：远程执行、文件传输、硬件调用、主机发现             │
+│   传输：modem（8100）                                     │
+└────────────────────┬─────────────────────────────────────┘
+                     │ 只允许依赖 shared
+┌────────────────────▼─────────────────────────────────────┐
+│ shared   （共享原语）                                     │
+│   wire      转义 + 信封切分 + 帧解析                      │
+│   clock     墙钟（uptime → realTime → os.clock）          │
+│   files     edit / append / search                        │
+│   transport 传输参数（chunk_size / max_frame / 并发数）    │
+│   不依赖任何上层                                          │
+└──────────────────────────────────────────────────────────┘
+```
+
+## 二、依赖规则
+
+| 层 | 可依赖 | 禁止依赖 |
+|---|---|---|
+| `ocagent` | `shared` | `ocremote` 的非 shared 模块 |
+| `ocremote` | `shared` | `ocagent`（机器人上没有 agent） |
+| `shared` | 无（只用 OC 标准库） | 任何上层 |
+
+**检查**：`python3 scripts/check_deps.py`（CI 应跑）。
+
+**为什么 ocremote 不能依赖 agent**：
+- 机器人上**没有** `agent/` 目录（只有 `remote_host.lua` 单文件）
+- 会造成循环依赖（agent 的 `remote.lua` 是 ocremote 的同类组件）
+
+## 三、公开 API
+
+### ocagent（`src/agent/`）
+
+**远程 op**（`remote.lua` 的 `execute_op`，8 个）：
+
+| op | 参数 | 说明 |
+|---|---|---|
+| `ping` | — | 探活 + 内存/OS 信息 |
+| `exec` | `command`, `timeout?` | 跑 shell 命令（**子进程**） |
+| `read` | `path`, `offset?`, `limit?` | 读文件 |
+| `write` | `path`, `content` | 写文件 |
+| `list` | `path` | 列目录（纯 Lua，免 shell） |
+| `lua` | `code`, `timeout?` | **同进程**执行 Lua |
+| `tool` | `name`, `args?` | **通用工具调用**（12 个工具全可达） |
+| `fetch` | `rid`, `offset` | 大结果续取 |
+
+**工具**（`src/agent/tools/`，12 个）：
+
+| 文件 | 工具 |
+|---|---|
+| `file.lua` | `read_file` / `edit_file` / `append_file` / `write_file` / `search_files` |
+| `shell.lua` | `shell_execute` |
+| `search.lua` | `web_search` / `web_fetch` |
+| `question.lua` | `ask_user` |
+| `subagent.lua` | `subagent_call` / `subagent_discover` |
+| `compact.lua` | `compact_history` |
+
+**关键区分**：
+- `exec` → `io.popen` 起**子进程**，独立 Lua VM
+- `lua` → **同进程** `load()`，能操作 TUI/会话/组件
+
+### ocremote（`remote_debug/` + `remote_client/`）
+
+**协议 op**（14 个，端口 8100）：
+
+| 类别 | op |
+|---|---|
+| 探活 | `ping` → `pong` |
+| 信息 | `info` → `info_ok` |
+| 命令 | `exec` → `exec_chunk` / `exec_done` |
+| 脚本 | `lua` / `lua_chunk` → `lua_ok` / `lua_err` / `lua_start` |
+| 读 | `read` → `file_chunk` / `file_done` |
+| 写 | `write` / `write_chunk` → `write_start` / `write_done` |
+| 编辑 | `edit` → `edit_ok` / `edit_err` |
+| 追加 | `append` → `append_ok` / `append_err` |
+| 搜索 | `search` → `search_ok` / `search_err` |
+| 删除 | `delete` → `delete_ok` / `delete_err` |
+| 取消 | `cancel` → `cancel_ok` / `cancel_err` |
+| 硬件 | `hw` → `hw_ok` / `hw_err` |
+| 认证 | `auth` |
+
+**客户端 API**（`remote_client.lua`，17 个方法 + 1 个模块函数）：
+
+模块函数：`connect(addr, opts)`
+
+句柄方法：`ping` / `info` / `exec` / `lua` / `read` / `write` / `edit` /
+`append` / `search` / `delete` / `cancel` / `hw` / `robot` / `component` /
+`alive` / `who` / `close`
+
+**发现**（`discover.lua`）：`scan({timeout})` / `scan_info({timeout})`
+
+### shared（`src/shared/ocremote/`）
+
+| 模块 | 导出 |
+|---|---|
+| `wire` | `escape` / `unescape` / `split_envelope` / `split_first` / `parse_frame` |
+| `clock` | `now` / `expired` / `remaining` |
+| `files` | `edit` / `append` / `search` / `EDIT_MAX_BYTES` |
+| `transport` | `profiles` / `base` / `resolve` / `detect` |
+
+## 四、部署形态
+
+**源码分模块，部署单文件**（机器人 `package.path` 缺 `./lib/?.lua`，
+运行时 require 不可靠 —— HANDOFF.md 有记录）。
+
+| 源码 | 构建脚本 | 产物 | 部署到 |
+|---|---|---|---|
+| `src/agent/` | `scripts/build_single.lua` | `agent.lua` | 游戏机 |
+| `remote_debug/` | `scripts/build_ocremote.py` | `dist/remote_host.lua` | 机器人 |
+| `remote_client/` | `scripts/build_ocremote.py` | `dist/remote_client.lua` | 游戏机 |
+
+**构建时内联**：源码写 `require("ocremote.wire")`，构建脚本把该 require
+替换成内联的 IIFE。产物里没有外部 require。
+
+**`dist/` 不入库**（`.gitignore`）—— 源码是真相，产物由构建生成。
+
+## 五、防回归
+
+| 手段 | 命令 | 检查什么 |
+|---|---|---|
+| 依赖方向 | `python3 scripts/check_deps.py` | 层间依赖单向 |
+| 构建完整性 | `python3 scripts/build_ocremote.py --check` | 内联后语法有效 |
+| 端到端 | `python3 tools/ocvm_*_test.py` | 8 个测试套件 |
+
+**测试套件**（全部在 ocvm 里跑，用 `dist/` 产物 = 部署形态）：
+
+| 测试 | 覆盖 |
+|---|---|
+| `ocvm_ops_test.py` | 15 项：13 个 API op + 回环检查 + 输出行数 |
+| `ocvm_lua_test.py` | 11 项：lua op（单包/分块/错误/截断/隔离） |
+| `ocvm_fileops_test.py` | 11 项：edit / append / search |
+| `ocvm_disk_test.py` | 6 项：exec 输出上限 + 临时文件清理 |
+| `ocvm_cancel_test.py` | 5 项：cancel 杀子进程 |
+| `ocvm_concurrent_test.py` | 5 项：4 路并发 + 上限拒绝 |
+| `ocvm_hw_test.py` | 5 项：结构化硬件调用 |
+| `ocvm_discover_test.py` | 主机发现 |
+
+## 六、历史教训（为什么有这些边界）
+
+| 教训 | 后果 | 现在的防护 |
+|---|---|---|
+| 传输参数混在协议层 | 换传输要改协议代码 | `transport.lua` 参数化 |
+| agent 工具只有 3/12 远程可达 | 9 个能力白写 | `tool` op 通用入口 |
+| `exec` 输出无上限 | `cat /dev/urandom` 撑满盘 → 心跳失效 → 通道瘫痪 | `EXEC_OUTPUT_MAX` + 预检 + 截断 |
+| 临时文件硬编码 `/home` | 只读盘上全失败 | `TMP_DIR` 可写性探测 |
+| 异常路径不清理 | `rh_out_*` 残留撑满盘 | `pcall` + finally 语义 |
+| `reclaim_slot` 等错 op 名 | 超时后槽位不回收 → 通道假死 | 等 `cancel_ok` |
+| 双守护抢事件 | 一个守护 0/40 回复 | v6-only，单守护 |
