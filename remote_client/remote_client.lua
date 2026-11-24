@@ -167,7 +167,11 @@ local function reclaim_slot(h, target_id)
   local id = v6_next_id(h)
   local ok = v6_send(h, string.format("v6|%d|cancel|%s", id, tostring(target_id)))
   if not ok then return false end
-  local frame = v6_wait(h, id, math.min(h.ping_timeout, 5), "cancel")
+  -- ★ 必须等 cancel_ok，不是 "cancel"（2026-11-24 修复）。
+  -- 服务端为避免广播回环，回复 op 已改名为 cancel_ok/cancel_err，
+  -- 此处漏改 -> v6_wait 永远等不到 -> 超时后的槽位回收**静默失效**，
+  -- 4 个被放弃的 exec 就撑满 MAX_EXECS，通道假死。
+  local frame = v6_wait(h, id, math.min(h.ping_timeout, 5), "cancel_ok")
   return frame ~= nil and frame.status == "ok"
 end
 
@@ -649,6 +653,97 @@ function M_h:who()
   local i = self:info()
   if i and i.ok then return peer_tag(self) end
   return peer_tag(self) or "unknown"
+end
+
+-- lua(script, timeout) → {ok=true, result="..."} | {ok=false, err=...}
+--
+-- 在**对端守护进程内**执行 Lua 脚本（同进程，非同 exec 的子进程）。
+--
+-- 为什么需要：机器人操作一次一个 op 要一次 modem 往返（~50ms 游戏 tick）。
+--   h:hw("robot","forward") × 100 = 100 次往返 = 5 秒
+-- 用它一次往返跑完：
+--   h:lua([[for i=1,100 do robot.forward() end return robot.position()]])
+--
+-- 与 exec 的区别：
+--   exec → shell.execute 起**子进程**，独立 Lua VM，拿不到守护的组件绑定
+--   lua  → 守护线程内 `load()` 执行，`component`/`computer` 已注入，
+--          `robot` 是便捷别名，直接可用
+--
+-- ★ 看门狗语义：deadline 注入（包装 os.sleep/computer.sleep）。
+--   脚本里**没有任何 sleep** 的死循环会冻结整个守护 —— OC 协作式调度下
+--   无法抢占（平台约束，与 exec 子进程可从 C++ 层 kill 不同）。
+--   写脚本时务必让循环里有 sleep 或 IO。
+--
+-- 大小上限按对端**可用内存**动态计算（约 freeMemory/8，4KB~256KB）。
+-- 超 3800 字节的脚本自动走分块传输（lua_start + lua_chunk×N + 空块结束）。
+function M_h:lua(script, timeout)
+  if type(script) ~= "string" or script == "" then
+    return { ok = false, err = "lua: script must be a non-empty string" }
+  end
+  local timeout_s = timeout or self.op_timeout
+
+  -- 小脚本单包直达；大脚本走分块（modem 单包 8192B，留信封余量取 3800）
+  local CHUNK = 3800
+  if #script <= CHUNK then
+    local id = v6_next_id(self)
+    local ok, err = v6_send(self, string.format("v6|%d|lua|%s", id, v6_escape(script)))
+    if not ok then
+      return { ok = false, err = "send failed: " .. tostring(err) }
+    end
+    local frame = v6_wait(self, id, timeout_s, "lua_ok")
+    if not frame then
+      return resolve_timeout(self, "lua", timeout_s, id)
+    end
+    if frame.op == "lua_err" or frame.status ~= "ok" then
+      return { ok = false, err = frame.payload }
+    end
+    return { ok = true, result = v6_unescape(frame.payload or "") }
+  end
+
+  -- 分块传输
+  local sid = v6_next_id(self)
+  local ok0, err0 = v6_send(self, string.format("v6|%d|lua|", sid))
+  if not ok0 then
+    return { ok = false, err = "send failed: " .. tostring(err0) }
+  end
+  local start = v6_wait(self, sid, math.min(self.ping_timeout, 10), "lua_start")
+  if not start then
+    return resolve_timeout(self, "lua", math.min(self.ping_timeout, 10), sid)
+  end
+
+  local seq = 0
+  local pos = 1
+  while pos <= #script do
+    local piece = script:sub(pos, pos + CHUNK - 1)
+    pos = pos + CHUNK
+    seq = seq + 1
+    local okc, errc = v6_send(self, string.format("v6|%d|lua_chunk|%d|%s",
+      sid, seq, v6_escape(piece)))
+    if not okc then
+      return { ok = false, err = "chunk send failed: " .. tostring(errc) }
+    end
+    -- 不加 os.sleep：与 write 分块一致（modem 可靠有序，无逐块 ack）。
+    -- 2026-11-24 ocvm 实证：加 50ms 间隔反而让 300KB 脚本传 15s+ 超时。
+  end
+
+  -- 空块 = 结束标记，服务端收到后执行
+  local okf, errf = v6_send(self, string.format("v6|%d|lua_chunk|%d|", sid, seq + 1))
+  if not okf then
+    return { ok = false, err = "final chunk failed: " .. tostring(errf) }
+  end
+
+  -- 分块传输的等待时间要覆盖"传完 + 执行"：按块数估算传输时间
+  -- （每块一次 modem send，游戏 tick 级），再加执行超时。
+  local nchunks = math.ceil(#script / CHUNK)
+  local transfer_budget = math.max(10, nchunks * 0.1)  -- 每块约 0.1s
+  local frame = v6_wait(self, sid, timeout_s + transfer_budget, "lua_ok")
+  if not frame then
+    return resolve_timeout(self, "lua", timeout_s + transfer_budget, sid)
+  end
+  if frame.op == "lua_err" or frame.status ~= "ok" then
+    return { ok = false, err = frame.payload }
+  end
+  return { ok = true, result = v6_unescape(frame.payload or "") }
 end
 
 -- hw(target, method, ...) → {ok=true, result=..., results={...}} | {ok=false, err=...}

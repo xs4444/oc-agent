@@ -151,6 +151,29 @@ T8 write+read 大（50KB）、T9 delete、T10 offline、T11 cancel）。以下�
       edit_file/append_file/search_files，而 ocremote 只有 read/write/
       delete —— 机器人上做不了"精确替换一行"，只能整文件重写。
       实现抽到 `src/shared/ocremote/files.lua`，两端各自内联。
+  - `lua|<script>` → **在守护进程内执行 Lua 脚本**（同进程，非子进程）。
+    回 `v6|id|lua_ok|ok|<tostring(返回值)>` / `v6|id|lua_err|err|<错误>`。
+    - ★ 为什么必须有（2026-11-24）：agent 侧早有 `lua` op
+      （`src/agent/remote.lua:382`），ocremote 却没有 —— 同一项目能力倒退。
+      而 `exec` **不能替代**：它走 `shell.execute` 起**子进程**，子进程有
+      独立 Lua VM，拿不到守护的组件绑定。
+    - 没有它，机器人操作只能一次一个 op（每次 modem 往返 ~50ms 游戏
+      tick）：`h:hw("robot","forward")` × 100 = 100 次往返 = 5 秒。
+      有它之后一次往返跑完循环。
+    - 注入的全局：`os`（sleep 被包装）、`computer`、`component`、
+      `robot`（= `component.robot` 便捷别名）。
+    - **大小上限按可用内存动态算**：`min(freeMemory/8, 256KB)`，下限 4KB。
+      典型 OC 内存 1M/2M/4M，写死 4KB 在 4MB 机器上浪费 99% 空间。
+    - **结果上限 = `min(脚本上限, 3800)`** —— 受 modem 单包 8192B 约束
+      （结果走单帧 `lua_ok` 回传，`send_reply` 有 8000B 硬截断）。
+    - 脚本 > 3800B 自动走**分块**：`lua|`（空 payload）→ `lua_start` →
+      `lua_chunk|<seq>|<≤3800B>` × N → 空块结束 → 执行。
+      分块会话有 `WRITE_GAP_TIMEOUT`(120s) 超时清理（脚本拼在**内存**里，
+      卡住的会话会一直占着已收到的部分）。
+    - ★ **看门狗语义**：deadline 注入（包装 `os.sleep`/`computer.sleep`），
+      到期即 `error` 杀。**脚本里没有任何 sleep 的死循环会冻结整个守护**
+      —— OC 协作式调度下无法抢占（平台约束，与 `exec` 子进程可从 C++
+      层 kill 不同）。写脚本时务必让循环里有 sleep 或 IO。
   - `cancel|<id>` → 服务器杀掉指定 id 的 exec **及其全部子进程** + 清理
     临时文件，回 `v6|<id>|cancel_ok|ok|cancelled (killed N procs)`
     （对照 ssh `signal` 通道请求 + `exit-signal` 帧，`session.c:2350`——

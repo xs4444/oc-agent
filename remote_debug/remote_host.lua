@@ -254,6 +254,8 @@ end
 local authenticated = {}  -- sender -> true (auth 开启时)
 local running_exec = {}   -- sender..":"..id -> {thread, outpath, errpath}
 local active_writes = {}  -- sender..":"..id -> {path, size, received, temp, last_wall, sender, id}
+local active_lua = {}     -- sender..":"..id -> {script, size, received, last_wall, sender, id}
+local aborted_lua = {}    -- sender..":"..id -> true（已中止，丢弃后续块）
 
 local function exec_count()
   local n = 0
@@ -314,6 +316,220 @@ local function startup_cleanup()
 end
 
 -- ── ops ──────────────────────────────────────────────────────────
+
+-- lua: 在守护进程内执行客户端下发的 Lua 脚本（同进程，非子进程）
+--
+-- 为什么必须有（2026-11-24 内聚审计）：
+--   agent 侧早有 `lua` op（src/agent/remote.lua:382），ocremote 却没有 ——
+--   同一个项目能力倒退。而 `exec` **不能替代**：它走 shell.execute 起
+--   **子进程**，子进程有独立 Lua VM，拿不到守护进程的组件绑定，且 1MB
+--   内存下每次起进程都很贵。
+--
+--   没有它，机器人操作只能一次一个 op：
+--     h:hw("robot","forward")  -- 一次 modem 往返 ~50ms
+--     h:hw("robot","forward")  -- 又一次
+--   挖 100 个方块 = 400 次往返 = 20 秒。有它之后：
+--     h:lua([[for i=1,100 do robot.forward() ... end]])  -- 1 次往返
+--
+-- payload: <script>（转义后的 Lua 源码）
+-- 回复:    v6|<id>|lua_ok|ok|<tostring(返回值)>
+--          v6|<id>|lua_err|err|<错误>
+--
+-- ★ 看门狗：deadline 注入（照抄 agent 的实证结论，勿改回子线程方案）
+--   agent 侧在 ocvm 两次实证失败：①子线程 waitForAll 长超时不可靠（守护
+--   卡 100s+）②`while true do os.sleep(0) end` 紧循环会饿死全部其他线程
+--   （守护+TUI 同冻结，t.kill 无机会生效）。
+--   OC 协作式调度下 sleepless 紧循环**本就不可杀**（平台约束）—— 唯一
+--   可靠锚点是脚本自己的 sleep 调用：包装注入的 os.sleep/computer.sleep，
+--   sleep 内精确到期即 error 杀（无超调）。
+--   **无 sleep 的死循环 = 冻结机器**（文档化，与 exec 子进程的 C++ 层
+--   kill 不同 —— lua 脚本跑在守护线程里）。
+-- 大小上限：按**可用内存**动态计算，而非写死 4KB。
+--
+-- 为什么不能写死（2026-11-24 用户指出）：典型 OC 内存是 1M/2M/4M，
+-- 磁盘 1M/2M/4M。写死 4KB 在 4MB 机器上浪费 99% 空间，在 1MB 机器上
+-- 又可能不够（一个稍复杂的脚本就超）。
+--
+-- 约束来源（两条硬线）：
+--   1. **modem 单包 8192B** → 脚本必须分块传（复用 write 的 write_chunk
+--      机制），单块 ≤CHUNK(3800)。所以脚本总大小不受单包限制。
+--   2. **内存** → 脚本源码 + 执行时的变量 + 结果字符串同时在内存里。
+--      取 freeMemory 的 1/8 作为脚本上限，1/8 作为结果上限，留 3/4 给
+--      执行本身和守护。
+--
+-- 下限 4KB（再小没意义），上限 256KB（再大 1MB 机器必 OOM）。
+local LUA_MIN_BYTES = 4096
+local LUA_MAX_BYTES_CAP = 262144
+local LUA_DEFAULT_TIMEOUT = 30  -- 默认 deadline（秒）
+
+-- 按当前可用内存算脚本/结果上限。每次调用现算（内存会变）。
+local function lua_limits()
+  local ok, comp = pcall(require, "computer")
+  local free = 0
+  if ok and comp and comp.freeMemory then
+    local ok2, f = pcall(comp.freeMemory)
+    if ok2 and type(f) == "number" then free = f end
+  end
+  if free <= 0 then
+    -- 拿不到内存信息时用保守值
+    return LUA_MIN_BYTES, LUA_MIN_BYTES
+  end
+  local script_max = math.floor(free / 8)
+  if script_max < LUA_MIN_BYTES then script_max = LUA_MIN_BYTES end
+  if script_max > LUA_MAX_BYTES_CAP then script_max = LUA_MAX_BYTES_CAP end
+  -- ★ 结果上限受**两条**约束，取小者：
+  --   1. 内存（与脚本同量级，free/8）
+  --   2. **modem 单包 8192B** —— 结果走单帧 lua_ok 回传，send_reply 有
+  --      8000B 硬截断。若 result_max 只按内存算（256KB），结果会被
+  --      send_reply 静默切掉，连 "...(truncated)" 标记都留不下
+  --      （2026-11-24 ocvm 实证：T9 返回 7985B 且无 truncated 标记）。
+  --      留 200B 给信封 + 转义膨胀（转义最多翻倍，故取 3800）。
+  local result_max = math.min(script_max, 3800)
+  return script_max, result_max
+end
+
+-- 执行脚本（单包与分块两条路径共用）
+local function lua_exec(sender, id, script)
+  local script_max, result_max = lua_limits()
+  if #script > script_max then
+    send_reply(sender, string.format("v6|%s|lua_err|err|lua: script too large (%d > %d bytes, free mem based)",
+      id, #script, script_max))
+    return
+  end
+
+  local cap = LUA_DEFAULT_TIMEOUT
+  local deadline = computer_uptime() + cap
+
+  -- deadline 注入：包装 os.sleep / computer.sleep，到期即 error
+  local function kill_at_deadline(s, real_sleep)
+    s = s or 0
+    local rem = deadline - computer_uptime()
+    if rem < s then
+      if rem > 0 then real_sleep(rem) end
+      error("deadline exceeded after " .. cap .. "s (killed at sleep)", 0)
+    end
+    real_sleep(s)
+  end
+
+  local injected = {}
+  local wos = {}
+  for k, v in pairs(os) do wos[k] = v end
+  wos.sleep = function(s) kill_at_deadline(s, os.sleep) end
+  injected.os = wos
+
+  local ok_c, comp = pcall(require, "computer")
+  if ok_c and type(comp) == "table" then
+    local wc = {}
+    for k, v in pairs(comp) do wc[k] = v end
+    wc.sleep = function(s) kill_at_deadline(s, function(x) comp.sleep(x) end) end
+    injected.computer = wc
+  end
+
+  -- component 必须注入：守护线程上下文无 component 全局（agent 侧实证
+  -- "attempt to index a nil value (local 'comp')"）。机器人操作全靠它。
+  local ok_k, komp = pcall(require, "component")
+  if ok_k and type(komp) == "table" then injected.component = komp end
+
+  -- 便捷别名：脚本里直接写 robot.forward() 而不必 component.robot.forward()
+  if injected.component then
+    local ok_r, robot = pcall(function() return injected.component.robot end)
+    if ok_r and robot then injected.robot = robot end
+  end
+
+  local script_env = setmetatable(injected, {__index = _G})
+  local loadfn = load or loadstring
+  local f, lerr = loadfn(script, "=ocremote-lua", "t", script_env)
+  if not f then
+    send_reply(sender, string.format("v6|%s|lua_err|err|lua: load failed: %s",
+      id, escape(tostring(lerr))))
+    return
+  end
+
+  local ok_run, result = pcall(f)
+  if not ok_run then
+    send_reply(sender, string.format("v6|%s|lua_err|err|lua: %s",
+      id, escape(tostring(result))))
+    return
+  end
+
+  local out
+  if result == nil then
+    out = "(no return value)"
+  else
+    out = tostring(result)
+  end
+  if #out > result_max then
+    out = out:sub(1, result_max) .. "...(truncated)"
+  end
+  send_reply(sender, string.format("v6|%s|lua_ok|ok|%s", id, escape(out)))
+end
+
+-- lua op 入口：payload 为空 → 分块模式（等 lua_chunk）；否则单包执行。
+--
+-- 为什么要分块（2026-11-24）：modem 单包 8192B，而脚本上限按可用内存
+-- 动态算（4KB~256KB）。超过 ~3800B 的脚本单包发不完，必须复用 write 的
+-- 分块机制。
+--
+-- 分块协议（与 write 同形，客户端无需学新东西）：
+--   1. 客户端发 `lua|`（payload 空）→ 服务端回 `lua_start|ok`
+--   2. 客户端发 `lua_chunk|<seq>|<≤CHUNK B>` 若干次
+--   3. 服务端收满后执行，回 `lua_ok` / `lua_err`
+local function handle_lua(sender, id, payload)
+  local raw = unescape(payload or "")
+  if raw == "" then
+    -- 分块模式：登记，等 lua_chunk
+    local key = sender .. ":" .. id
+    active_lua[key] = {
+      script = {}, size = nil, received = 0,
+      last_wall = computer_uptime(), sender = sender, id = id,
+    }
+    send_reply(sender, string.format("v6|%s|lua_start|ok", id))
+    return
+  end
+  -- 单包模式
+  lua_exec(sender, id, raw)
+end
+
+-- lua_chunk: seq|<escaped ≤CHUNK B>
+-- 与 write_chunk 的差别：脚本在**内存**里拼（不落盘），故有内存上限。
+local function handle_lua_chunk(sender, id, payload)
+  local key = sender .. ":" .. id
+  local w = active_lua[key]
+  if not w then
+    -- 会话已中止（超限/超时）。客户端可能还在发剩余块 —— 静默丢弃，
+    -- 只在**首个**迟到块回一次错，避免刷屏（2026-11-24 ocvm 实证：
+    -- 400KB 脚本超限后客户端继续发 100+ 块，每块都回错会刷爆日志）。
+    local aborted = aborted_lua[key]
+    if not aborted then
+      aborted_lua[key] = true
+      send_reply(sender, string.format("v6|%s|lua_err|err|no lua in progress (aborted)", id))
+    end
+    return
+  end
+  local _, data_s = split_first_unescaped(payload or "")
+  local data = unescape(data_s or "")
+  w.script[#w.script + 1] = data
+  w.received = w.received + #data
+  w.last_wall = computer_uptime()
+
+  -- 内存保护：拼到一半就超上限则中止（不等收完）
+  local script_max = lua_limits()
+  if w.received > script_max then
+    active_lua[key] = nil
+    aborted_lua[key] = true
+    send_reply(sender, string.format("v6|%s|lua_err|err|lua: script too large (%d > %d bytes)",
+      id, w.received, script_max))
+    return
+  end
+
+  -- 客户端用空 chunk 表示结束（与 write 的 size 声明不同 —— 脚本长度
+  -- 事先不知道，故用终止标记）
+  if data == "" then
+    active_lua[key] = nil
+    aborted_lua[key] = nil
+    lua_exec(sender, id, table.concat(w.script))
+  end
+end
 
 -- hw: 结构化硬件调用（不写 Lua 代码，直接调组件方法）
 --
@@ -787,6 +1003,15 @@ while true do
       abort_write(key, w, "write aborted (gap timeout " .. WRITE_GAP_TIMEOUT .. "s)")
     end
   end
+  -- lua 分块同样要超时清理：脚本拼在**内存**里，卡住的分块会一直占着
+  -- 已收到的部分（1MB 机器上很贵）。用同一个 WRITE_GAP_TIMEOUT。
+  for key, w in pairs(active_lua) do
+    if now - w.last_wall > WRITE_GAP_TIMEOUT then
+      active_lua[key] = nil
+      send_reply(w.sender, string.format("v6|%s|lua_err|err|lua aborted (gap timeout %ds)",
+        w.id, WRITE_GAP_TIMEOUT))
+    end
+  end
   local sig = { event.pull(0.5) }
   if sig[1] == "modem_message" then
     local sender, port, data = sig[3], sig[4], sig[6]
@@ -807,6 +1032,7 @@ while true do
       --   → 无限递归。delete 与请求 op 同名，故回复改用 delete_ok/delete_err。
       local REPLY_OPS = {
         pong = true, info_ok = true, hw_ok = true, hw_err = true,
+        lua_ok = true, lua_err = true, lua_start = true,
         exec_done = true, exec_chunk = true,
         file_chunk = true, file_done = true,
         read_done = true, write_start = true, write_done = true,
@@ -841,6 +1067,10 @@ while true do
         send_reply(sender, string.format("v6|%s|info_ok|ok|%s", id, get_info_payload()))
       elseif op == "exec" then
         handle_exec(sender, id, payload)
+      elseif op == "lua" then
+        handle_lua(sender, id, payload)
+      elseif op == "lua_chunk" then
+        handle_lua_chunk(sender, id, payload)
       elseif op == "hw" then
         handle_hw(sender, id, payload)
       elseif op == "read" then
