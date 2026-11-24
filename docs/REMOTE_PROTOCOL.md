@@ -190,6 +190,32 @@ T8 write+read 大（50KB）、T9 delete、T10 offline、T11 cancel）。以下�
       无限递归（实测日志里 `no running op err\|no running op err\\\|...`
       指数增长）。与 `hw` → `hw_ok`/`hw_err` 同一模式。
 - **并发上限**：同时 4 个文件传输（1MB RAM 约束）。
+
+### 磁盘安全（2026-11-25 修复）
+
+OC 的盘只有 1-4MB，任何无上限的持久化都会撑满盘导致系统死亡。
+
+- **exec 输出上限 `EXEC_OUTPUT_MAX = 256KB`**（out/err 各自）。
+  - **执行前预检**：`spaceAvailable(TMP_DIR) < EXEC_OUTPUT_MAX` 直接拒绝，
+    避免"跑到一半撑死守护自己的心跳"。
+  - **执行后截断**：`shell.execute` 是阻塞的，执行中无法干预，故执行完
+    检查文件大小，超限截断到 256KB 并追加 `...(truncated: N bytes total)`。
+  - **明确告知**：截断时额外发一帧 `exec_chunk|ok|warn|output truncated...`，
+    否则客户端以为拿到的是完整输出。
+  - 起因：`shell.execute(cmd .. " > out 2> err")` 无任何大小限制，
+    `cat /dev/urandom` 会一直写直到盘满 → `f:write` 返回
+    `(nil,"not enough space")` 但不抛错（坑 #12）→ 心跳写不进去 →
+    判活失效 → 整个通道瘫痪。
+- **临时文件目录 `TMP_DIR`**：与心跳同源（`resolve_beat_dir()` 的可写性
+  探测结果），不再硬编码 `/home`。此前若 `/home` 只读，exec/write 全部
+  失败而心跳正常 —— 不一致。
+- **清理保证（finally 语义）**：exec 的后处理段（截断 + 流式回传）包在
+  `pcall` 里，`cleanup_file` 在 pcall **外面**执行 —— 任一处抛错都不会
+  留下 `rh_out_*`/`rh_err_*` 残留。
+- **`cleanup_file` 带重试**：`shell.execute` 返回后子进程可能仍持有输出
+  文件句柄，`fs.remove` 会静默失败。重试 3 次（间隔 0.1s），仍失败则
+  放弃 —— 下次启动的 `startup_cleanup` 兜底。
+- **`startup_cleanup` 扫两个目录**：`TMP_DIR` + `/home`（旧版本残留）。
 - **并发 exec 实测（2026-11-24，ocvm）**：`MAX_EXECS=4` 是**真并发**，不是排队。
   - 4 路 `shell.execute("sleep 2")` 总耗时 **2.51s**（串行会是 8s+）
   - 第 5 个被拒：`v6|<id>|exec_done|err|busy (max 4 concurrent execs)`

@@ -148,6 +148,12 @@ local function resolve_beat_dir()
 end
 local BEAT_DIR = resolve_beat_dir()
 
+-- 临时文件目录：与心跳同源（都要求可写）。
+-- 2026-11-25 修复：此前 outpath/errpath/temp 硬编码 "/home/..."，
+-- 若 /home 只读（只读盘挂载）则所有 exec/write 全部失败，而心跳
+-- 因为走了 resolve_beat_dir() 反而正常 —— 不一致。
+local TMP_DIR = BEAT_DIR
+
 -- 心跳文件名刻意与旧标记 (start_all.lua v6 旧版写的 .remoted_lock_<port>)
 -- **不同名**: 真机 /home 上还残留旧标记, 同名会被当成"永远新鲜的心跳"从而
 -- 复发同一个永久停机 bug。本文件只写 .remoted_beat_<port>。
@@ -230,6 +236,21 @@ local MAX_EXECS = 4           -- 并发 exec
 local WRITE_GAP_TIMEOUT = 120 -- s, write_chunk 间隙超时 (墙钟)
 local MAX_WRITE_SIZE = 1048576  -- 单文件 1MB 上限 (流式落盘, RAM 无压力)
 
+-- exec 输出上限（2026-11-25 磁盘风险修复）
+--
+-- 为什么必须有：`shell.execute(cmd .. " > out 2> err")` 把输出重定向到
+-- 文件，**没有任何大小限制**。客户端跑 `cat /dev/urandom` 或 `find /`
+-- 会一直写直到磁盘满。而 GTNH fork 的盘只有 1-4MB，写满后：
+--   1. f:write 返回 (nil,"not enough space") 但不抛错（坑 #12）
+--   2. shell.execute 继续跑，输出被静默丢弃
+--   3. 但文件已占满所有空间
+--   4. 守护自己的心跳写不进去 → 判活失效
+--   5. 其他 op 的临时文件也写不进去 → 整个通道瘫痪
+--
+-- 取 256KB：足够容纳正常命令输出（ls/find/lua 脚本报错），又不会
+-- 在 1MB 盘上撑死。超限时截断并明确告知客户端。
+local EXEC_OUTPUT_MAX = 262144  -- 256KB per stream (out / err 各自)
+
 -- ── 线上格式原语（共享模块，构建时内联）────────────────────────
 -- 2026-11-24 内聚审计: escape/unescape/split_envelope/split_first 此前
 -- 在本文件与 remote_client.lua 里**逐字重复**。协议原语必须两端严格一致,
@@ -269,12 +290,31 @@ local function write_count()
 end
 
 local fs_remove
+-- 删文件，带重试。
+--
+-- 为什么需要重试（2026-11-25 ocvm 实证）：`shell.execute` 返回后，其
+-- 子进程可能仍持有输出文件的句柄（OpenOS 的 fs.remove 对打开的文件
+-- 会失败）。实测 exec 完成后 rh_out_*/rh_err_* 残留，而 cleanup_file
+-- 确实被调用了 —— 是 fs.remove 静默失败。
+--
+-- 重试 3 次，每次间隔 0.1s（给子进程退出的时间）。仍失败则放弃 ——
+-- 下次启动的 startup_cleanup 会兜底清掉。
 local function cleanup_file(path)
   if not fs_remove then
     local fs = require("filesystem")
     fs_remove = fs.remove or fs.delete
   end
-  pcall(fs_remove, path)
+  for attempt = 1, 3 do
+    local ok, err = pcall(fs_remove, path)
+    if ok then
+      -- 确认真的删掉了（fs.remove 对不存在的文件返回 false 而不抛错）
+      local f = io.open(path, "rb")
+      if not f then return true end
+      f:close()
+    end
+    if attempt < 3 then os.sleep(0.1) end
+  end
+  return false
 end
 
 -- 无 fs.move 的流式 move (块拷贝 + 删源, RAM 峰值 ~14KB)
@@ -308,9 +348,18 @@ end
 -- 启动清理: 上次运行残留的 rh_* 临时文件 (所有在飞 op 随进程死亡)
 local function startup_cleanup()
   local fs = require("filesystem")
-  for name in fs.list("/home") do
-    if name:sub(1, 3) == "rh_" then
-      cleanup_file("/home/" .. name)
+  -- 扫 TMP_DIR（与临时文件写入位置一致）。同时扫 /home 兜底：旧版本
+  -- 把临时文件写在 /home，升级后残留需要清掉（2026-11-25）。
+  local dirs = { TMP_DIR }
+  if TMP_DIR ~= "/home" then dirs[#dirs + 1] = "/home" end
+  for _, dir in ipairs(dirs) do
+    local ok_l, iter = pcall(fs.list, dir)
+    if ok_l and iter then
+      for name in iter do
+        if name:sub(1, 3) == "rh_" then
+          cleanup_file(dir .. "/" .. name)
+        end
+      end
     end
   end
 end
@@ -683,8 +732,8 @@ local function handle_exec(sender, id, payload)
     return
   end
   local key = sender .. ":" .. id
-  local outpath = "/home/rh_out_" .. sender .. "_" .. id
-  local errpath = "/home/rh_err_" .. sender .. "_" .. id
+  local outpath = TMP_DIR .. "/rh_out_" .. sender .. "_" .. id
+  local errpath = TMP_DIR .. "/rh_err_" .. sender .. "_" .. id
   -- 先注册再 create: 若先 create, 快命令的工作线程可能在主线程写表前
   -- 完成并清表 → 主线程再写入表留下僵尸条目
   local entry = { outpath = outpath, errpath = errpath }
@@ -694,8 +743,54 @@ local function handle_exec(sender, id, payload)
     entry.procsnap = snapshot_procs()
     local ok, res = pcall(function()
       local shell = require("shell")
+      local fsmod = require("filesystem")
+
+      -- ★ 执行前空间预检（2026-11-25 磁盘风险修复）
+      -- 命令输出无上限，若盘已接近满则直接拒绝，避免"跑到一半撑死
+      -- 守护自己的心跳"。
+      local free = 0
+      local ok_free, fv = pcall(fsmod.spaceAvailable, TMP_DIR)
+      if ok_free and type(fv) == "number" then free = fv end
+      if free > 0 and free < EXEC_OUTPUT_MAX then
+        error(string.format(
+          "insufficient disk space: %d bytes free, need >= %d (exec output cap)",
+          free, EXEC_OUTPUT_MAX))
+      end
+
       -- 真流分离 (2> 单独重定向 stderr; OpenOS sh 支持, full_sh.lua:42)
       local ok2, err2 = shell.execute(cmd .. " > " .. outpath .. " 2> " .. errpath)
+
+      -- ★ 后续处理全部包在 pcall 里，确保 cleanup 一定执行（finally 语义）。
+      -- 2026-11-25 实证：cap_file/stream 任一处抛错都会跳过 cleanup_file，
+      -- 在 1-4MB 盘上留下 rh_out_*/rh_err_* 残留（ocvm T5 leftovers=2）。
+      local proc_ok, proc_err = pcall(function()
+
+      -- ★ 执行后截断（2026-11-25）
+      -- shell.execute 是阻塞的，执行中无法干预。故执行完检查文件大小，
+      -- 超限则截断到 EXEC_OUTPUT_MAX 并追加提示。截断而非删除：保留
+      -- 前 256KB 对调试通常够用（错误信息一般在开头）。
+      local function cap_file(path)
+        local ok_s, size = pcall(fsmod.size, path)
+        if not ok_s or type(size) ~= "number" or size <= EXEC_OUTPUT_MAX then
+          return false, size
+        end
+        local inf = io.open(path, "rb")
+        if not inf then return false, size end
+        local head = inf:read(EXEC_OUTPUT_MAX)
+        inf:close()
+        local outf = io.open(path, "wb")
+        if not outf then return false, size end
+        local note = string.format(
+          "\n...(truncated: %d bytes total, showing first %d)\n", size, EXEC_OUTPUT_MAX)
+        local w1 = outf:write(head or "")
+        local w2 = outf:write(note)
+        outf:close()
+        if w1 == nil or w2 == nil then return false, size end
+        return true, size
+      end
+      local out_trunc, out_size = cap_file(outpath)
+      local err_trunc, err_size = cap_file(errpath)
+
       local function stream(path, tag)
         local f = io.open(path, "rb")
         if not f then return end
@@ -708,8 +803,24 @@ local function handle_exec(sender, id, payload)
       end
       stream(outpath, "out")
       stream(errpath, "err")
+
+      -- 截断过就明确告知（否则客户端以为拿到的是完整输出）
+      if out_trunc or err_trunc then
+        send_reply(sender, string.format(
+          "v6|%s|exec_chunk|ok|warn|output truncated to %d bytes (out=%s err=%s)",
+          id, EXEC_OUTPUT_MAX,
+          out_trunc and tostring(out_size) or "ok",
+          err_trunc and tostring(err_size) or "ok"))
+      end
+      end)  -- pcall(处理段)
+
+      -- ★ 无论处理段成败，临时文件必须清理（finally 语义）
       cleanup_file(outpath)
       cleanup_file(errpath)
+
+      if not proc_ok then
+        error("exec post-process failed: " .. tostring(proc_err))
+      end
       if not ok2 then
         error("exec failed: " .. tostring(err2))
       end
@@ -767,7 +878,7 @@ local function handle_write(sender, id, payload)
     send_reply(sender, string.format("v6|%s|write_done|err|busy (max %d concurrent transfers)", id, MAX_TRANSFERS))
     return
   end
-  local temp = "/home/rh_wt_" .. sender .. "_" .. id
+  local temp = TMP_DIR .. "/rh_wt_" .. sender .. "_" .. id
   local f = io.open(temp, "wb")
   if not f then
     send_reply(sender, string.format("v6|%s|write_done|err|cannot create temp %s", id, escape(temp)))
