@@ -237,6 +237,7 @@ local MAX_WRITE_SIZE = 1048576  -- 单文件 1MB 上限 (流式落盘, RAM 无�
 -- 由 scripts/build_ocremote.py 内联进单文件产物（机器人 package.path 不可靠,
 -- 不能运行时 require）。
 local wire = require("ocremote.wire")
+local files = require("ocremote.files")
 local escape = wire.escape
 local unescape = wire.unescape
 local split_envelope = wire.split_envelope
@@ -607,6 +608,60 @@ local function handle_write_chunk(sender, id, payload)
   -- seq 字段当前协议不用 (modem 可靠有序, 无需按序校验); 保留信封字段供 v6.1 扩展
 end
 
+-- edit: 精确替换（字面量）。payload = <path>|<old>|<new>|<replace_all?>
+-- 用 split_first_unescaped 逐段切，因为 old/new 里可能含 '|'（已转义）。
+local function handle_edit(sender, id, payload)
+  local raw = unescape(payload or "")
+  local path, rest = split_first_unescaped(raw)
+  if not rest then
+    send_reply(sender, string.format("v6|%s|edit_err|err|edit: want path|old|new", id))
+    return
+  end
+  local old_s, rest2 = split_first_unescaped(rest)
+  if not rest2 then
+    send_reply(sender, string.format("v6|%s|edit_err|err|edit: want path|old|new", id))
+    return
+  end
+  local new_s, flags = split_first_unescaped(rest2)
+  local replace_all = (flags == "all")
+  local result, is_err = files.edit({
+    path = path, old_string = old_s, new_string = new_s or "",
+    replace_all = replace_all,
+  })
+  send_reply(sender, string.format("v6|%s|edit_%s|%s|%s", id,
+    is_err and "err" or "ok", is_err and "err" or "ok", escape(result)))
+end
+
+-- append: 追加。payload = <path>|<content>
+local function handle_append(sender, id, payload)
+  local raw = unescape(payload or "")
+  local path, content = split_first_unescaped(raw)
+  if not content then
+    send_reply(sender, string.format("v6|%s|append_err|err|append: want path|content", id))
+    return
+  end
+  local result, is_err = files.append({ path = path, content = content })
+  send_reply(sender, string.format("v6|%s|append_%s|%s|%s", id,
+    is_err and "err" or "ok", is_err and "err" or "ok", escape(result)))
+end
+
+-- search: 按 glob 找文件。payload = <pattern>|<root>|<max_results>
+local function handle_search(sender, id, payload)
+  local raw = unescape(payload or "")
+  local pattern, rest = split_first_unescaped(raw)
+  local root, max_s = nil, nil
+  if rest then
+    root, max_s = split_first_unescaped(rest)
+  end
+  local result, is_err = files.search({
+    pattern = pattern,
+    path = (root and root ~= "") and root or nil,
+    max_results = tonumber(max_s),
+  })
+  send_reply(sender, string.format("v6|%s|search_%s|%s|%s", id,
+    is_err and "err" or "ok", is_err and "err" or "ok", escape(result)))
+end
+
 local function handle_delete(sender, id, payload)
   local path = unescape(payload or "")
   -- fs.remove 对不存在的文件**返回 false 而不抛异常**（OpenOS 组件方法语义），
@@ -756,6 +811,9 @@ while true do
         file_chunk = true, file_done = true,
         read_done = true, write_start = true, write_done = true,
         delete_ok = true, delete_err = true,
+        edit_ok = true, edit_err = true,
+        append_ok = true, append_err = true,
+        search_ok = true, search_err = true,
         cancel_ok = true, cancel_err = true,
         boot = true,
       }
@@ -791,6 +849,12 @@ while true do
         handle_write(sender, id, payload)
       elseif op == "write_chunk" then
         handle_write_chunk(sender, id, payload)
+      elseif op == "edit" then
+        handle_edit(sender, id, payload)
+      elseif op == "append" then
+        handle_append(sender, id, payload)
+      elseif op == "search" then
+        handle_search(sender, id, payload)
       elseif op == "delete" then
         handle_delete(sender, id, payload)
       elseif op == "cancel" then

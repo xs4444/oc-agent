@@ -540,6 +540,82 @@ function M_h:delete(path, timeout)
   return { ok = true }
 end
 
+-- edit(path, old_string, new_string, replace_all?) → {ok=true, msg=...} | {ok=false, err=...}
+-- 精确替换（字面量，非模式）。服务端有 20KB 整文件上限（1MB 机器约束）。
+function M_h:edit(path, old_string, new_string, replace_all, timeout)
+  if type(path) ~= "string" or path == "" then
+    return { ok = false, err = "edit: path must be a non-empty string" }
+  end
+  if type(old_string) ~= "string" or old_string == "" then
+    return { ok = false, err = "edit: old_string must be a non-empty string" }
+  end
+  local payload = v6_escape(path) .. "|" .. v6_escape(old_string)
+    .. "|" .. v6_escape(new_string or "")
+    .. "|" .. (replace_all and "all" or "")
+  local id = v6_next_id(self)
+  local ok, err = v6_send(self, string.format("v6|%d|edit|%s", id, payload))
+  if not ok then
+    return { ok = false, err = "send failed: " .. tostring(err) }
+  end
+  local frame = v6_wait(self, id, timeout or 15, "edit_ok")
+  if not frame then
+    return resolve_timeout(self, "edit", timeout or 15, nil)
+  end
+  if frame.op == "edit_err" or frame.status ~= "ok" then
+    return { ok = false, err = frame.payload }
+  end
+  return { ok = true, msg = frame.payload }
+end
+
+-- append(path, content) → {ok=true, msg=...} | {ok=false, err=...}
+-- 追加（不读原文件，比 edit 便宜）。
+function M_h:append(path, content, timeout)
+  if type(path) ~= "string" or path == "" then
+    return { ok = false, err = "append: path must be a non-empty string" }
+  end
+  local payload = v6_escape(path) .. "|" .. v6_escape(content or "")
+  local id = v6_next_id(self)
+  local ok, err = v6_send(self, string.format("v6|%d|append|%s", id, payload))
+  if not ok then
+    return { ok = false, err = "send failed: " .. tostring(err) }
+  end
+  local frame = v6_wait(self, id, timeout or 15, "append_ok")
+  if not frame then
+    return resolve_timeout(self, "append", timeout or 15, nil)
+  end
+  if frame.op == "append_err" or frame.status ~= "ok" then
+    return { ok = false, err = frame.payload }
+  end
+  return { ok = true, msg = frame.payload }
+end
+
+-- search(pattern, root?, max_results?) → {ok=true, matches={...}} | {ok=false, err=...}
+-- 按 glob 模式（* 和 ?）找文件，纯 Lua 无 shell。
+function M_h:search(pattern, root, max_results, timeout)
+  if type(pattern) ~= "string" or pattern == "" then
+    return { ok = false, err = "search: pattern must be a non-empty string" }
+  end
+  local payload = v6_escape(pattern) .. "|" .. v6_escape(root or "")
+    .. "|" .. tostring(max_results or "")
+  local id = v6_next_id(self)
+  local ok, err = v6_send(self, string.format("v6|%d|search|%s", id, payload))
+  if not ok then
+    return { ok = false, err = "send failed: " .. tostring(err) }
+  end
+  local frame = v6_wait(self, id, timeout or 30, "search_ok")
+  if not frame then
+    return resolve_timeout(self, "search", timeout or 30, nil)
+  end
+  if frame.op == "search_err" or frame.status ~= "ok" then
+    return { ok = false, err = frame.payload }
+  end
+  local matches = {}
+  for line in (frame.payload or ""):gmatch("[^\n]+") do
+    matches[#matches + 1] = line
+  end
+  return { ok = true, matches = matches, raw = frame.payload }
+end
+
 -- cancel(target_id) → {ok=true, cancelled=id} | {ok=false, err=...} | offline
 -- 杀远端指定 id 的 exec 工作线程 (服务器补发该 exec 的终帧)。
 function M_h:cancel(target_id, timeout)

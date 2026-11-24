@@ -136,7 +136,21 @@ T8 write+read 大（50KB）、T9 delete、T10 offline、T11 cancel）。以下�
     服务器写临时文件 `/home/rh_wt_<id>`，收满 size 字节 → rename →
     `v6|id|write_done|ok|remote: <n> bytes written to <path>`；缺口/超时 →
     删临时文件 + `v6|id|write_done|err|write aborted (incomplete)`
-  - `delete|<path>` → `v6|id|delete|ok|remote: deleted <path>`
+  - `delete|<path>` → `v6|id|delete_ok|ok|remote: deleted <path>`
+  - `edit|<path>|<old>|<new>|<all?>` → 精确替换（字面量，非模式）。
+    回 `v6|id|edit_ok|ok|Replaced N occurrence(s) in <path>` /
+    `v6|id|edit_err|err|<reason>`。**整文件 20KB 上限**（1MB 机器约束，
+    超过请用 read + append）。多处匹配且未指定 `all` 时拒绝。
+  - `append|<path>|<content>` → 追加（不读原文件，比 edit 便宜）。
+    回 `v6|id|append_ok|ok|Appended N bytes to <path>`
+  - `search|<pattern>|<root>|<max>` → 按 glob（`*`/`?`）找文件，纯 Lua
+    无 shell。回 `v6|id|search_ok|ok|<path>\n<path>...`；无匹配回
+    `No matches for '<pattern>' in <root>`。遍历上限 2000 项 / 深度 6
+    （防 1MB 机器 OOM）。
+    - ★ 这三个 op 是 2026-11-24 内聚审计新增：agent 有
+      edit_file/append_file/search_files，而 ocremote 只有 read/write/
+      delete —— 机器人上做不了"精确替换一行"，只能整文件重写。
+      实现抽到 `src/shared/ocremote/files.lua`，两端各自内联。
   - `cancel|<id>` → 服务器杀掉指定 id 的 exec **及其全部子进程** + 清理
     临时文件，回 `v6|<id>|cancel_ok|ok|cancelled (killed N procs)`
     （对照 ssh `signal` 通道请求 + `exit-signal` 帧，`session.c:2350`——
