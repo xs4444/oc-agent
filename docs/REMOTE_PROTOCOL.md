@@ -164,7 +164,28 @@ T8 write+read 大（50KB）、T9 delete、T10 offline、T11 cancel）。以下�
       tick）：`h:hw("robot","forward")` × 100 = 100 次往返 = 5 秒。
       有它之后一次往返跑完循环。
     - 注入的全局：`os`（sleep 被包装）、`computer`、`component`、
-      `robot`（= `component.robot` 便捷别名）。
+      `robot`（= `component.robot` 便捷别名）、**`robot_api`**（语义化 API，
+      仅在有 robot 组件时注入）。
+    - **`robot_api`**（2026-11-25，依据 `repos/opencomputers` 源码实证）：
+      | 方法 | 作用 |
+      |---|---|
+      | `state()` | 一次拿全：位置/朝向（导航卡）/能量/血量/背包/选中槽 |
+      | `move({forward=N, dig=true, retry=3})` | 语义化移动，遇障可自动挖 |
+      | `turn({left=N, right=N, around=N})` | 转向 |
+      | `probe()` | 三方向探测 `{forward={has,what}, up=..., down=...}` |
+      | `inventory()` | 背包摘要 `{size, used, free, slots}` |
+      | `act(name, ...)` | 任意 robot 方法，返回值归一化 |
+
+      **关键 API 语义**（源码实证，勿凭记忆）：
+      - `move` 失败返回 **`(nil, reason)`**，不是 `false`。reason ∈
+        `{"already moving", "<block name>", "not enough energy", "impossible move"}`
+        （`server/component/Robot.scala:85-113`）
+      - `detect` 返回 `(boolean, string)` —— 有东西吗 + 是什么
+        （`server/component/traits/WorldControl.scala:9-13`）
+      - **位置/朝向不在 robot 组件上**，在导航升级卡
+        （`server/component/UpgradeNavigation.scala`：`getPosition`/`getFacing`/
+        `getRange`/`findWaypoints`）。没有卡时 `state().pos` 为 `nil`。
+      - `robot.lua` 的完整函数清单见 `src/shared/shared/robot.lua` 头部注释。
     - **大小上限按可用内存动态算**：`min(freeMemory/8, 256KB)`，下限 4KB。
       典型 OC 内存 1M/2M/4M，写死 4KB 在 4MB 机器上浪费 99% 空间。
     - **结果上限 = `min(脚本上限, 3800)`** —— 受 modem 单包 8192B 约束

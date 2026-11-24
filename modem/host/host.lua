@@ -264,6 +264,7 @@ local EXEC_OUTPUT_MAX = TP.exec_output_max  -- per stream (out / err 各自)
 -- 由 scripts/build_ocremote.py 内联进单文件产物（机器人 package.path 不可靠,
 -- 不能运行时 require）。
 local wire = require("shared.wire")
+local robotlib = require("shared.robot")
 local files = require("shared.files")
 local escape = wire.escape
 local unescape = wire.unescape
@@ -492,7 +493,16 @@ local function lua_exec(sender, id, script)
   -- 便捷别名：脚本里直接写 robot.forward() 而不必 component.robot.forward()
   if injected.component then
     local ok_r, robot = pcall(function() return injected.component.robot end)
-    if ok_r and robot then injected.robot = robot end
+    if ok_r and robot then
+      injected.robot = robot
+      -- 语义化 API（2026-11-25）：robot_api.move/state/turn/probe/inventory/act
+      -- 依据 repos/opencomputers 源码实证（见 shared/robot.lua 头部注释）。
+      -- 只在有 robot 组件时注入 —— 游戏机/普通电脑没有。
+      local ok_api, api = pcall(function()
+        return robotlib.make(robot)
+      end)
+      if ok_api and api then injected.robot_api = api end
+    end
   end
 
   local script_env = setmetatable(injected, {__index = _G})

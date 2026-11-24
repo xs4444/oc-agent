@@ -41,6 +41,7 @@ SHARED_MODULES = {
     "shared.clock": "clock.lua",
     "shared.files": "files.lua",
     "shared.transport": "transport.lua",
+    "shared.robot": "robot.lua",
 }
 
 # 构建目标：源文件 → 产物名
