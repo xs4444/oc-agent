@@ -3,6 +3,24 @@
 从 https://ocdoc.cil.li/（DokuWiki）下载的 OC 文档，供 agent 开发与调试时离线查阅。
 GTNH 专属内容从 [GTNH Miraheze Wiki](https://gtnh.miraheze.org/wiki/Main_Page) dump 转换并经源码验证。
 
+## 版本锚定（2026-11-25）
+
+| 项 | 版本 |
+|---|---|
+| **GTNH 整合包** | **2.9.1**（2026-11-21 发布） |
+| **OpenComputers** | **`1.12.71-GTNH`**（commit `ccdfabe`，2026-11-19） |
+| 源码依据 | `repos/opencomputers` @ `1.12.71-GTNH` |
+
+**2.9.1 的 OC 变更**（[GTNH 中文维基](https://gtnh.huijiwiki.com/wiki/更新日志:2.9.0_-_2.9.1)）：
+- AE 相关：脚本可读写更多 AE 设置（存储总线访问/过滤、输入输出总线红石控制、
+  输出总线调度、ME 接口阻塞与样板优化），接口终端驱动支持 ME 样板中继器
+- 修复：转运器名称标注的流体校准器等级与速度、合成升级处理耐久耗尽的 GT 工具、
+  客户端世界内存泄漏
+
+**对本项目的影响**：**无**。`robot`/`WorldControl`/`UpgradeNavigation` 三个
+关键文件在 2.9.0→2.9.1 之间**零变化**（已用 `git diff` 验证），只有
+`Transposer`/`UpgradeCrafting`/`InventoryTransfer` 变了。
+
 ## 目录结构（2026-11-25 修正）
 
 | 目录 | 文件数 | 内容 | 状态 |

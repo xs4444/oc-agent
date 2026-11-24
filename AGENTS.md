@@ -4,6 +4,9 @@
 - 垂类断言（OpenOS/OC/GTNH）无源码或 wiki 佐证时，须明示"基于记忆，未实证"。
 - 结论标注来源：源码 / git / wiki / 记忆 / 真机。
 - 版本锚定：无版本语境的垂类陈述视为未验证（例：gpu 库 2013 存在，2014-01-20 959e5676c 移除，现用 component.gpu 代理）。
+- **当前版本基线（2026-11-25）**：GTNH **2.9.1** / OpenComputers **`1.12.71-GTNH`**
+  （commit `ccdfabe`）。`repos/opencomputers` 已 checkout 到该 tag。
+  查 API 时以此版本为准；升级 GTNH 后需重新核对 `repos/` 与文档。
 - 真机或用户实测与文档冲突时，以实测为准。
 
 ## OC 文档查阅（先查离线包，别去官网逐页抓）
