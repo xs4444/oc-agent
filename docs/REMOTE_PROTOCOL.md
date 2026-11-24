@@ -164,8 +164,29 @@ T8 write+read 大（50KB）、T9 delete、T10 offline、T11 cancel）。以下�
       tick）：`h:hw("robot","forward")` × 100 = 100 次往返 = 5 秒。
       有它之后一次往返跑完循环。
     - 注入的全局：`os`（sleep 被包装）、`computer`、`component`、
-      `robot`（= `component.robot` 便捷别名）、**`robot_api`**（语义化 API，
-      仅在有 robot 组件时注入）。
+      `robot`（= `component.robot` 便捷别名）、**`robot_api`**（批量操作封装，
+      仅在有 robot 组件时注入）、**`oc_libs`**（运行时库发现）。
+    - **`oc_libs`**（2026-11-25，用户指出"agent 不知道有什么库"）：
+      | 方法 | 作用 |
+      |---|---|
+      | `names()` | 返回所有可 require 的模块名列表（最省内存） |
+      | `scan()` | 返回 `{name, path, kind}` 列表（kind = `lib`/`component`） |
+      | `has(name)` | 查某模块是否存在（**不 require**，无副作用） |
+      | `describe(name)` | 取导出摘要（**会 require**，有副作用，按需调用） |
+
+      **为什么必须运行时扫描**：OpenOS 自带 26 个 `/lib/*.lua` + 组件库
+      （`robot` 等），但 agent 不知道。写死清单不行 —— 用户随时可能装新库到
+      `/home/lib/` 或 `/usr/lib/`。实测：新建 `/home/lib/dyntest_lib.lua`
+      后 `names()` 立刻从 43 变 44，**无需重启守护**。
+
+      **扫描依据**（`repos/opencomputers` 源码实证）：
+      - `loot/openos/lib/package.lua:5` 的 `package.path` 有 8 个搜索路径
+        （4 个目录 × `X.lua` / `X/init.lua` 两种形式）
+      - 组件库在 `/lib/component/<name>/lib/<name>.lua`，**不在 package.path**
+        —— 需单独扫
+
+      **`scan()` 不 require** —— 有些库有副作用（如 `rc` 会读配置），
+      只列文件不执行。需要导出摘要时才用 `describe()`。
     - **`robot_api`**（2026-11-25，依据 `repos/opencomputers` 源码实证）：
       | 方法 | 作用 |
       |---|---|

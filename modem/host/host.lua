@@ -265,6 +265,7 @@ local EXEC_OUTPUT_MAX = TP.exec_output_max  -- per stream (out / err 各自)
 -- 不能运行时 require）。
 local wire = require("shared.wire")
 local robotlib = require("shared.robot")
+local libs = require("shared.libs")
 local files = require("shared.files")
 local escape = wire.escape
 local unescape = wire.unescape
@@ -504,6 +505,12 @@ local function lua_exec(sender, id, script)
       if ok_api and api then injected.robot_api = api end
     end
   end
+
+  -- 库发现（2026-11-25）：让 agent 实时知道有哪些库可用。
+  -- OpenOS 自带 26 个 /lib/*.lua + 组件库（robot 等），但 agent 不知道。
+  -- 写死清单不行 —— 用户随时可能装新库到 /home/lib/ 或 /usr/lib/。
+  -- 故提供运行时扫描：oc_libs.names() / scan() / has() / describe()。
+  injected.oc_libs = libs
 
   local script_env = setmetatable(injected, {__index = _G})
   local loadfn = load or loadstring
