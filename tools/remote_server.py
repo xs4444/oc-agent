@@ -73,7 +73,7 @@ QUEUE_MAX_DEFAULT = 16   # v0.3.125r6: 单 token 队列深度上限（防离线�
                          # → 判死（agent 崩溃/OOM/重启，或 report 通道断）；
                          # 迟到的 report 仍会 upsert 覆盖（lost 只是查询提示）
 MAX_CMD_WIRE = 100000    # /cmd 入队的线上 JSON 字节上限（agent MAX_POLL_BODY=131072 之下留余量）
-ALLOWED_OPS = {"ping", "exec", "read", "write", "list", "lua", "fetch"}
+ALLOWED_OPS = {"ping", "exec", "read", "write", "list", "lua", "fetch", "tool"}
 
 
 class State:
@@ -525,9 +525,23 @@ def cmd_client(args):
         op_args = {"code": args.lua}
         if args.timeout:
             op_args["timeout"] = args.timeout
+    elif args.tool is not None:
+        # v0.3.126: 通用 tool 调用 —— 一个 op 解锁全部已注册工具
+        # （此前只有 exec/read/write 三个 op 能到 tool 层，其余 9 个
+        # 工具远程不可达）。
+        try:
+            tool_args = json.loads(args.tool_args) if args.tool_args else {}
+        except json.JSONDecodeError as e:
+            print("error: --tool-args 不是合法 JSON: %s" % e, file=sys.stderr)
+            return 2
+        if not isinstance(tool_args, dict):
+            print("error: --tool-args 必须是 JSON 对象", file=sys.stderr)
+            return 2
+        op = "tool"
+        op_args = {"name": args.tool, "args": tool_args}
     else:
-        print("error: 需指定 --ping / --exec / --read / --write / --list / --lua",
-              file=sys.stderr)
+        print("error: 需指定 --ping / --exec / --read / --write / --list / "
+              "--lua / --tool", file=sys.stderr)
         return 2
 
     try:
@@ -621,6 +635,12 @@ def main():
     pc.add_argument("--lua", metavar="CODE",
                     help="v0.3.125r5: 下发 Lua 脚本执行（return 值即结果，"
                          "大结果自动分页取回）")
+    pc.add_argument("--tool", metavar="NAME",
+                    help="v0.3.126: 调用 agent 已注册的工具（通用入口）。"
+                         "配合 --tool-args 传 JSON 参数表。"
+                         "例: --tool web_search --tool-args '{\"query\":\"x\"}'")
+    pc.add_argument("--tool-args", metavar="JSON", default="{}",
+                    help="--tool 的参数表（JSON 对象，默认 {}）")
     pc.add_argument("--wait", type=int, default=60, help="结果等待上限（秒）")
     pc.set_defaults(func=cmd_client)
 

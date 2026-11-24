@@ -1,4 +1,9 @@
-# 游戏内局域网远控协议（remote_debug v5.x → v6 "OC-SSH"）
+# ocremote — 游戏内局域网远控协议（remote_debug v5.x → v6）
+
+> **正式名**：`ocremote`（协议标识 `pd=ocremote/6.0`）。
+> 早期文档曾用别名 "OC-SSH"，已废弃 —— 该名暗示 ssh 的加密/PTY 能力，
+> 而本协议两者都没有（明文 modem 传输、无交互终端）。
+> 定位：与 `agent`（L2 智能层）并列的 **L3 远控层**。
 
 2026-09-14 起。目标：把"一次一指令"的 ad-hoc modem 协议升级为带完整语义的
 远控协议（仿 ssh 的**语义**而非传输层），消灭"信息歧义导致 agent 困惑循环"
@@ -105,7 +110,7 @@ autostart 现为 **rc 服务**（`/etc/rc.d/remoted.lua`，`rc remoted enable`�
 
 状态（真机，2026-09-14）：v6.0 已实现（`remote_debug/remote_host.lua`，
 16164 字节，与部署的 `/home/remote_host.lua` 逐字节一致）、已部署、已验收——
-`/home/e2e_v6.lua` 报告 `PASS 11/11 | ALL GREEN`（T1 ping、T2 info pd=6.0、
+`/home/e2e_v6.lua` 报告 `PASS 11/11 | ALL GREEN`（T1 ping、T2 info pd=ocremote/6.0、
 T3 exec 简单、T4 exec 大输出、T5 exec 管道、T6 exec 失败、T7 write+read 小、
 T8 write+read 大（50KB）、T9 delete、T10 offline、T11 cancel）。以下规范与
 实现一致；唯一偏差是 `info` 的 `oc=` 字段（见下）。
@@ -116,9 +121,9 @@ T8 write+read 大（50KB）、T9 delete、T10 offline、T11 cancel）。以下�
   v5.2 write（`\\`、`\|`）。
 - **ops**：
   - `ping` → `v6|id|pong|ok`
-  - `info` → `v6|id|info|ok|id=..|uptime=..|freeMem=..|totalMem=..|components=..|pd=6.0`
+  - `info` → `v6|id|info|ok|id=..|uptime=..|freeMem=..|totalMem=..|components=..|pd=ocremote/6.0`
     （实际实现 `remote_debug/remote_host.lua:353-365` `get_info_payload()`，
-    止于 `pd=6.0`，**无 `oc=` 字段**：`require("opencomputers")` 真机不可用
+    止于 `pd=ocremote/6.0`，**无 `oc=` 字段**：`require("opencomputers")` 真机不可用
     （`oc_require=false`），`oc=<version>` 未实现）
   - `exec|<cmd>` → 服务器跑 `cmd > /home/rh_out_<id> 2> /home/rh_err_<id>`
     （真流分离）→ 若干 `v6|id|exec_chunk|ok|out|<≤7000B>` +
@@ -182,7 +187,7 @@ T8 write+read 大（50KB）、T9 delete、T10 offline、T11 cancel）。以下�
 ```lua
 local h = remote.connect(remote_addr, {port=8100, op_timeout=30})
 h:ping()  → {ok=true} | {ok=false, offline=true}
-h:info()  → {ok=true, info="id=..|uptime=..|freeMem=..|totalMem=..|components=..|pd=6.0"}
+h:info()  → {ok=true, info="id=..|uptime=..|freeMem=..|totalMem=..|components=..|pd=ocremote/6.0"}
 h:exec(cmd, timeout_s?) → {ok=true, code=0, out=..., stderr=...}   -- 流式，无截断
                         | {ok=false, code=1, err=..., out=..., stderr=...}
                         | {ok=false, offline=true, err="REMOTE_OFFLINE (no reply within Ns)"}

@@ -730,7 +730,7 @@ local function get_info_payload()
     .. "|freeMem=" .. tostring(computer_freeMemory())
     .. "|totalMem=" .. tostring(computer_totalMemory())
     .. "|components=" .. table.concat(comps, ",")
-    .. "|pd=6.0"
+    .. "|pd=ocremote/6.0"
 end
 
 -- ── 主循环 ───────────────────────────────────────────────────────

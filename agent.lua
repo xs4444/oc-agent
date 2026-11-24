@@ -1041,6 +1041,44 @@ local function execute_op(cmd)
     end
     if r == nil then return "(no return value)", false end
     return tostring(r), false
+  elseif op == "tool" then
+    -- v0.3.126: 通用 tool 调用 —— 一个 op 解锁全部已注册工具。
+    --
+    -- 为什么需要（2026-11-24 内聚审计）：此前 execute_op 只把 exec/read/
+    -- write 三个 op 映射到 tool 层，agent 注册的 12 个工具里**有 9 个远程
+    -- 不可达**（edit_file/append_file/search_files/web_search/web_fetch/
+    -- ask_user/subagent_call/subagent_discover/compact_history）。为每个
+    -- 工具加一个 op 既冗长又易漏，故改为通用入口。
+    --
+    -- 参数: args.name = 工具名, args.args = 工具参数表（可选）
+    -- 返回: 工具结果字符串（与 execute.run 的返回同形）
+    --
+    -- 信任边界同 exec/lua（token 保护通道），不加沙箱 —— 这些工具本就是
+    -- agent 自己能调的，远程调用不扩大权限面。
+    if type(args.name) ~= "string" or args.name == "" then
+      return "tool: args.name must be a non-empty string", true
+    end
+    local tool_args = args.args
+    if tool_args == nil then tool_args = {} end
+    if type(tool_args) ~= "table" then
+      return "tool: args.args must be a table", true
+    end
+    local ok_ex, execute = pcall(require, "agent.execute")
+    if not ok_ex or type(execute) ~= "table" then
+      return "tool: cannot load agent.execute: " .. tostring(execute), true
+    end
+    -- execute.run 期望 args_str 是 JSON 字符串（LLM 传的就是字符串）。
+    -- 这里已经是表，故编码回 JSON 再交给它，避免绕过它的参数校验路径。
+    local ok_enc, args_str = pcall(json.encode, tool_args)
+    if not ok_enc then
+      return "tool: cannot encode args: " .. tostring(args_str), true
+    end
+    local ok_run, result, is_err = pcall(execute.run, args.name, args_str, {json = json})
+    if not ok_run then
+      return "tool: " .. tostring(result), true
+    end
+    if result == nil then result = "(no output)" end
+    return tostring(result), is_err and true or false
   elseif op == "fetch" then
     -- v0.3.125r5: 大结果续取（report 首块 64KB + meta {rid,total,held,
     -- more}；此处按 rid+offset 取下一块，块大小 MAX_RESULT）。offset 为
@@ -1068,7 +1106,12 @@ local function execute_op(cmd)
   local ok_a, encoded = pcall(json.encode, tool_args)
   if not ok_a then return "args encode failed: " .. tostring(encoded), true end
   local function do_run()
-    local ok_r, result, tool_is_err = pcall(execute_mod.run, tool, encoded, opts.deps)
+    -- opts.deps 由 start() 注入（默认 {json = json}）。直接调 execute_op 的
+    -- 场景（测试钩子 / 未来内联调用）可能没有 opts，故兜底 —— 否则
+    -- execute.run 里 `local json = deps.json` 会 index nil 崩溃
+    -- （2026-11-24 ocvm 实证: "tool crash: execute.lua:36: attempt to index"）。
+    local deps = (opts and opts.deps) or {json = json}
+    local ok_r, result, tool_is_err = pcall(execute_mod.run, tool, encoded, deps)
     if not ok_r then return "tool crash: " .. tostring(result), true end
     local s = tostring(result)
     -- v0.3.125r3: 结构化错误标志——file/shell 工具层直接返回 (text, is_err)，

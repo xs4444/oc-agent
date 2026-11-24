@@ -1,0 +1,9 @@
+{
+  "default": {
+    "mode": "blacklist",
+    "skills": [],
+    "mcps": [
+      "ssh"
+    ]
+  }
+}

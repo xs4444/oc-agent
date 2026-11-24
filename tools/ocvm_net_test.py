@@ -41,6 +41,33 @@ print("B_SENT")
 """
 
 
+def fresh_instance(src_env, dst_env):
+    """复制实例并清掉 client.cfg 里持久化的组件地址。
+
+    为什么必须清（2026-11-24 实测）：ocvm 的 Component::initialize
+    (component.cpp:29-35) 在配置里 address 为空时会把随机生成的地址**写回
+    配置树**，退出时持久化到实例的 client.cfg。于是从同一模板复制出的实例
+    会继承**相同的组件地址**（实测所有实例的 modem 都是
+    f37423ab-8c3d-359f-a0e6-a0ef8820a351）。
+
+    地址相同会让「过滤自己发的包」（对齐上游 WakeMessageAware.scala:36）
+    误伤 —— 实例 A 把实例 B 的广播当成自己的包滤掉，主机发现直接失效。
+    """
+    dst = os.path.join(VM_DIR, dst_env)
+    if os.path.isdir(dst):
+        shutil.rmtree(dst)
+    shutil.copytree(os.path.join(VM_DIR, src_env), dst)
+    cfg = os.path.join(dst, "client.cfg")
+    if os.path.isfile(cfg):
+        with open(cfg) as f:
+            text = f.read()
+        # 把 {"type","<guid>",...} 里的 guid 换回 nil
+        text = re.sub(r'(\{"[a-z_]+",)"[0-9a-f-]{36}"', r'\1nil', text)
+        with open(cfg, "w") as f:
+            f.write(text)
+    return dst
+
+
 def find_hdd(env_name):
     """找到实例里装了 OpenOS 的那个盘目录（文件数最多的）。"""
     base = os.path.join(VM_DIR, env_name)

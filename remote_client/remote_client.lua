@@ -401,8 +401,8 @@ function M_h:ping()
   return { ok = true }
 end
 
--- info → {ok=true, info="id=..|..|pd=<版本>", pd=<版本?>}
--- pd 字段: v6 服务器回 pd=6.0。缓存 self._pd。
+-- info → {ok=true, info="id=..|..|pd=<版本>", pd=<版本?>}  (pd 形如 ocremote/6.0)
+-- pd 字段: v6 服务器回 pd=ocremote/6.0。缓存 self._pd。
 function M_h:info()
   local id = v6_next_id(self)
   local ok, err = v6_send(self, string.format("v6|%d|info|", id))
