@@ -334,10 +334,15 @@ OC 的盘只有 1-4MB，任何无上限的持久化都会撑满盘导致系统�
     - **OC 的正确接口**：文件系统代理上的 `spaceUsed()` / `spaceTotal()`
       （`Capacity.scala:20-22`，`bin/df.lua:47` 就是这么用的）。
       `spaceTotal` 可能是 `math.huge`（只读盘/无限容量），此时跳过检查。
-    - **OC 自己的防护**：底层写入会**抛异常**
+    - **OC 自己的防护**：底层写入会抛 **Scala 异常**
       `IOException("not enough space")`（`Capacity.scala:131-136`），
-      不是返回 `nil`。所以即使预检漏了，`f:write` 也会抛错 ——
-      但**必须用 pcall 包住**，否则异常会冒泡杀掉守护线程。
+      但 **Lua 桥接层把它转成返回值，不是 Lua 错误**
+      （`NativeLuaArchitecture.scala:82-88`：
+      `lua.pushBoolean(true); lua.pushNil(); lua.pushString(msg)`）。
+      所以 Lua 侧看到 `f:write` 返回 `(nil, "not enough space")`，
+      **不抛错，不需要 pcall** —— 但**必须检查返回值**。
+      （2026-11-25 修正：我曾基于 Scala 源码误判"会抛 Lua 错误，
+      必须用 pcall"，查到桥接层才知是返回值语义。）
   - **执行后截断**：`shell.execute` 是阻塞的，执行中无法干预，故执行完
     检查文件大小，超限截断到 256KB 并追加 `...(truncated: N bytes total)`。
   - **明确告知**：截断时额外发一帧 `exec_chunk|ok|warn|output truncated...`，
@@ -346,6 +351,20 @@ OC 的盘只有 1-4MB，任何无上限的持久化都会撑满盘导致系统�
     `cat /dev/urandom` 会一直写直到盘满 → `f:write` 返回
     `(nil,"not enough space")` 但不抛错（坑 #12）→ 心跳写不进去 →
     判活失效 → 整个通道瘫痪。
+- **`edit` 原子写（2026-11-25 修复数据丢失风险）**：
+  此前 `edit` 用 `io.open(path, "w")` —— 该模式**立即截断原文件**。
+  若随后 `f:write` 因磁盘满失败（返回 `nil, "not enough space"`），
+  原文件已被清空 → **数据永久丢失**。
+  现在改为：写同目录临时文件 `path .. ".rh_edit_tmp"` → 成功后再替换。
+  - **坑 A**：`filesystem.rename` 返回 `(result, reason)`，`result`
+    可能是 `false`（`full_filesystem.lua:277-300`）。只检查 `pcall`
+    的 ok 会漏掉 —— 实测 `pcall` 为 true 但 `res=false`。
+  - **坑 B**：**目标已存在时 `rename` 返回 `false`，不覆盖**
+    （`Capacity.scala:35-47` 的 `rename` 只在 `!exists(to)` 时执行）。
+    实测 `rename('/home/b.txt','/home/a.txt')` → `res=false`，
+    a.txt 内容仍是旧的。故必须先删目标再改名。
+  - 失败路径清理临时文件（`pcall(fs.remove, tmp)`），不留残留
+    （实测 `search("*.rh_edit_tmp")` 命中 0）。
 - **`write` op 磁盘预检（2026-11-25 新增）**：`size > 剩余空间` 时
   提前拒绝（`write_done|err|insufficient disk: need N, have M`），
   不浪费传输。此前只检查 `size > MAX_WRITE_SIZE`，不看磁盘剩余。

@@ -97,17 +97,75 @@ function M.edit(args)
     new_content = content:sub(1, idx - 1) .. new .. content:sub(idx + #old)
   end
 
-  local fw = io.open(path, "w")
+  -- 原子写（2026-11-25 修复数据丢失风险）：
+  -- 此前直接 `io.open(path, "w")` —— 该模式**立即截断原文件**。
+  -- 若随后 f:write 因磁盘满失败（返回 nil, "not enough space"），
+  -- 原文件已被清空 → **数据永久丢失**，且错误信息只说"write failed"。
+  --
+  -- 改为：先写同目录临时文件 → 成功后再 rename 覆盖。
+  -- rename 在同一文件系统内是原子的（OC 的 filesystem.rename 对同盘
+  -- 走底层 rename，跨盘才退化为 copy+delete）。
+  local tmp = path .. ".rh_edit_tmp"
+  local fw = io.open(tmp, "w")
   if not fw then
-    return "edit: cannot write: " .. path, true
+    return "edit: cannot write temp: " .. tmp, true
   end
   -- 坑 1：写满时返回 (nil, "not enough space") 而不抛错
   local wok, werr = fw:write(new_content)
   if not wok then
     fw:close()
-    return "edit: write failed: " .. tostring(werr), true
+    -- 清理临时文件（原文件未动，数据安全）
+    pcall(function()
+      local fs = require("filesystem")
+      fs.remove(tmp)
+    end)
+    return "edit: write failed (original untouched): " .. tostring(werr), true
   end
   fw:close()
+
+  -- 原子替换。
+  --
+  -- 两个坑（2026-11-25 实测）：
+  --   1. `filesystem.rename` 返回 (result, reason)，**result 可能是 false**
+  --      （full_filesystem.lua:277-300）。只检查 pcall 的 ok 会漏掉。
+  --   2. **目标已存在时 rename 返回 false，不覆盖**
+  --      （Capacity.scala:35-47 的 rename 只在 `!exists(to)` 时执行）。
+  --      实测：`rename('/home/b.txt','/home/a.txt')` → `res=false`，
+  --      a.txt 内容仍是旧的。
+  --
+  -- 故必须先删目标再改名。删除后到改名成功之间有一个极短窗口，
+  -- 但比"直接 'w' 截断"安全得多（后者在写入失败时数据必丢）。
+  local ok_fs, fs = pcall(require, "filesystem")
+  if ok_fs and fs then
+    -- 先删目标（若存在）
+    local ok_ex, exists = pcall(fs.exists, path)
+    if ok_ex and exists then
+      local ok_del, del_res = pcall(fs.remove, path)
+      if not ok_del or del_res == false then
+        pcall(fs.remove, tmp)
+        return "edit: cannot replace target (original untouched): " .. path, true
+      end
+    end
+    local ok_call, rm_result, rm_reason = pcall(fs.rename, tmp, path)
+    if not ok_call or not rm_result then
+      pcall(fs.remove, tmp)
+      return "edit: rename failed: " .. tostring(rm_reason or rm_result), true
+    end
+  else
+    -- 没有 filesystem 库时退化为直接写（旧行为，但至少已确认写入成功）
+    local fw2 = io.open(path, "w")
+    if not fw2 then
+      pcall(function() os.remove(tmp) end)
+      return "edit: cannot write: " .. path, true
+    end
+    local w2, e2 = fw2:write(new_content)
+    fw2:close()
+    pcall(function() os.remove(tmp) end)
+    if not w2 then
+      return "edit: write failed: " .. tostring(e2), true
+    end
+  end
+
   return "Replaced " .. (args.replace_all and count or 1)
     .. " occurrence(s) in " .. path, false
 end
