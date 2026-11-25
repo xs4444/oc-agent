@@ -106,13 +106,18 @@ chk("T7_no_match", r.ok and r.raw:find("No matches") ~= nil, tostring(r.raw))
 -- 先写一个含已知内容的文件
 h:write("/home/content_probe.txt", "alpha beta\\ngamma DELTA_TARGET\\nomega\\n")
 r = h:search_content("DELTA_TARGET", "/home", 10)
-chk("T8_content_search", r.ok and #r.matches > 0,
-    "matches=" .. tostring(#r.matches) .. " raw=" .. tostring(r.raw):sub(1, 80))
+-- 断言要检查**内容**，不能只看数量：修复前 "No content matches" 也会被
+-- 当成 matches[1]，#matches > 0 假阳性（2026-11-25 review 发现）。
+chk("T8_content_search",
+    r.ok and #r.matches > 0 and r.matches[1]:find("DELTA_TARGET") ~= nil
+      and r.matches[1]:find("content_probe") ~= nil,
+    "matches=" .. tostring(#r.matches) .. " first=" .. tostring(r.matches[1]))
 
 -- T9: search_content 用 Lua 正则（OC grep 也是 Lua 正则，非 POSIX）
 r = h:search_content("DELTA_%a+", "/home", 10)
-chk("T9_content_regex", r.ok and #r.matches > 0,
-    "matches=" .. tostring(#r.matches))
+chk("T9_content_regex",
+    r.ok and #r.matches > 0 and r.matches[1]:find("DELTA_TARGET") ~= nil,
+    "matches=" .. tostring(#r.matches) .. " first=" .. tostring(r.matches[1]))
 
 -- T10: search_content 无匹配
 r = h:search_content("NO_SUCH_CONTENT_XYZ", "/home", 10)

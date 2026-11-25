@@ -46,7 +46,7 @@
 **检查**：`python3 scripts/check_deps.py`（CI 应跑）。
 
 **为什么 modem 不能依赖 agent**：
-- 机器人上**没有** `agent/` 目录（只有 `remote_host.lua` 单文件）
+- 机器人上**没有** `agent/` 目录（只有 `host.lua` 单文件）
 - 会造成循环依赖（agent 的 `remote.lua` 是 ocremote 通道的客户端，见 docs/OCREMOTE.md）
 
 ## 三、公开 API

@@ -102,7 +102,7 @@ autostart 现为 **rc 服务**（`/etc/rc.d/remoted.lua`，`rc remoted enable`�
   库——包装现有 v5.2 一次性协议，提供结构化结果（`{ok, code, out, err,
   offline, truncated}`）+ 全墙钟超时 + 显式 `offline`。机器人侧不动（继续
   跑 v5.2）。**LLM 以后只写 `h:exec(...)`，不再现场发明 modem 框架代码。**
-- **Phase 2（已完成 2026-09-14）**：`remote_host.lua` 服务器（v6 协议）——消息 ID 多路复用、
+- **Phase 2（已完成 2026-09-14）**：`host.lua` 服务器（v6 协议）——消息 ID 多路复用、
   流式 exec（out/err 分块）、分块文件传输 + 校验、keepalive、auth token。
   客户端获得真"ssh 化"体验（流式输出、大文件传输）。
   v6.0 已实现、已部署、真机验收通过（PASS 11/11，§4）。
@@ -112,7 +112,7 @@ autostart 现为 **rc 服务**（`/etc/rc.d/remoted.lua`，`rc remoted enable`�
 ## 4. v6 协议规范（v6.0 已实现 + 真机验收通过）
 
 状态（真机，2026-09-14）：v6.0 已实现（`modem/host/host.lua`，
-16164 字节，与部署的 `/home/remote_host.lua` 逐字节一致）、已部署、已验收——
+16164 字节，与部署的 `/home/host.lua` 逐字节一致）、已部署、已验收——
 `/home/e2e_v6.lua` 报告 `PASS 11/11 | ALL GREEN`（T1 ping、T2 info pd=modem/6.0、
 T3 exec 简单、T4 exec 大输出、T5 exec 管道、T6 exec 失败、T7 write+read 小、
 T8 write+read 大（50KB）、T9 delete、T10 offline、T11 cancel）。以下规范与
@@ -136,7 +136,7 @@ T8 write+read 大（50KB）、T9 delete、T10 offline、T11 cancel）。以下�
   - `info` → `v6|id|info|ok|id=..|uptime=..|freeMem=..|totalMem=..|components=..|arch=..|robot=..|pd=modem/6.0`
     （`arch` / `robot` 为 2026-11-25 审计补全，来源
     `Machine.scala` 的 `@Callback` 清单：`getArchitecture` / `isRobot`）
-    （实际实现 `remote_debug/remote_host.lua:353-365` `get_info_payload()`，
+    （实际实现 `modem/host/host.lua:353-365` `get_info_payload()`，
     止于 `pd=modem/6.0`，**无 `oc=` 字段**：`require("opencomputers")` 真机不可用
     （`oc_require=false`），`oc=<version>` 未实现）
   - `exec|<cmd>` → 服务器跑 `cmd > /home/rh_out_<id> 2> /home/rh_err_<id>`
@@ -374,10 +374,10 @@ OC 的盘只有 1-4MB，任何无上限的持久化都会撑满盘导致系统�
   （单次调用可覆盖）；文件块间隙 10s（gap=断连，立即 abort，不等总超时）；
   write 总量 300s。
 
-## 5. 客户端 API（`remote_client/remote_client.lua`，v6-only）
+## 5. 客户端 API（`modem/client/client.lua`，v6-only）
 
-服务器为 v6 `remote_host.lua`（端口 **8100**，§4）。部署：主控机
-`/home/remote_client.lua`，`local remote = dofile("/home/remote_client.lua")`。
+服务器为 v6 `host.lua`（端口 **8100**，§4）。部署：主控机
+`/home/client.lua`，`local remote = dofile("/home/client.lua")`。
 
 ```lua
 local h = remote.connect(remote_addr, {port=8100, op_timeout=30})
@@ -428,16 +428,16 @@ v6 每条回复回显消息 id（§4），客户端按 id 分流——**无 `tru
 | 端口 | 用途 |
 |---|---|
 | 8001 | ~~remote_debug v5.x~~ **已废弃**（2026-09-14）：v5 是 v6 严格子集，双守护共存致 winner-take-all 饿死（见状态节、§8-23）；服务器文件已从仓库删除，软盘副本同步删除 |
-| 8100 | v6 remote_host（已实现 + 真机验收，§4） |
+| 8100 | v6 host（已实现 + 真机验收，§4） |
 | 9090/9091/9092 | subagent（任务/回复/文件代理，Phase 3 收编） |
 
 部署路径：机器人侧文件走软盘摆渡（机器人无 modem 写自身能力之外的通道）；
 主控侧文件可直接经 `tools/remote_server.py --lua` 写入（hex 分块 + 回读校验 +
 现场 `loadfile`）。推真机的文件必须提交本仓库（AGENTS.md）。
 
-实际部署状态（真机，2026-09-14）：v6 服务器在机器人 `/home/remote_host.lua`
+实际部署状态（真机，2026-09-14）：v6 服务器在机器人 `/home/host.lua`
 （16164 字节，与本仓库 `modem/host/host.lua` 逐字节一致），**不在软盘**；
-软盘 `/mnt/3e9/remote_debug.lua`（v5.2.2）随 v5 废弃同步删除，`/mnt/3e9/remote_host.lua`
+软盘 `/mnt/3e9/remote_debug.lua`（v5.2.2）随 v5 废弃同步删除，`/mnt/3e9/host.lua`
 不存在。
 
 ## 8. OC 实测坑清单（append-only，写探针/客户端代码前过一遍）
@@ -525,7 +525,7 @@ v6 每条回复回显消息 id（§4），客户端按 id 分流——**无 `tru
     `filesystem.spaceTotal(...)` 抛 `attempt to call a nil value (field 'spaceTotal')`。
     `fs.spaceUsed`、`fs.move` 同样**不存在**（真机实测 `nil`）；存在的是
     `fs.copy`/`fs.rename`/`fs.exists`/`fs.get`。无 `fs.move` → 需流式拷贝
-    （`remote_host.lua` 已如此实现）。
+    （`host.lua` 已如此实现）。
 19. **`os.sleep` 存在且可用——修正第 17 条的读法**（真机 + 源码，2026-09-14）：
     第 17 条说"任何等待必须用墙钟循环"易被误读为必须手写循环。实测
     `os.sleep(1)` 精确等待 1.00s（`os.sleep_ok=true`）；源码
@@ -550,7 +550,7 @@ v6 每条回复回显消息 id（§4），客户端按 id 分流——**无 `tru
     `shell.execute` 把子进程跑到结束（`lib/core/full_shell.lua:13-14`
     → `process.internal.continue`）。
     **故**：在 console 前台跑 `lua /mnt/3e9/remote_debug.lua` 或
-    `lua /home/remote_host.lua` 会**永久占住 console**，操作员再也拿不到提示符
+    `lua /home/host.lua` 会**永久占住 console**，操作员再也拿不到提示符
     ——这正是当前活体状态 console 阻塞的成因，也是历史恢复流程（交接文档 §8
     的"两条命令"）不可执行的原因。**正确做法**：一律经 detached 线程启动器
     （`remote_debug/start_all.lua`：`thread.create(fn):detach()` 后立即返回）
@@ -573,7 +573,7 @@ v6 每条回复回显消息 id（§4），客户端按 id 分流——**无 `tru
     **重启验收**（`computer.shutdown(true)` 远程触发，见第 20 条）：重启后守护
     **自动恢复**，无重复守护，e2e **11/11 ALL GREEN**。
     **注意（仍适用）**：`start_all.lua` 的幂等守卫依据**端口变量**判断，而守护
-    自身的监听端口由被加载脚本内的常量决定（`remote_host.lua:53`
+    自身的监听端口由被加载脚本内的常量决定（`host.lua:53`
     `PORT = 8100`）。故**不要**用"只改调用方端口变量"的方式起第二个实例——
     实测那样会在原端口上多起一个同端口守护（单条 ping 收到 2 条回复）。
     要起备用实例须同时替换被加载脚本的端口常量（`start_rh2.lua` 即如此做，
@@ -586,7 +586,7 @@ v6 每条回复回显消息 id（§4），客户端按 id 分流——**无 `tru
     信号队列每信号只投递给一个消费者（`NetworkCard`/`Machine.popSignal` 语义，
     winner-take-all 而非 ~50/50；实测 port-8001 守护 0/40、port-8100 守护 40/40，
     见第 13 条）。故**废弃 v5、只留 v6 单守护**：`start_all.lua` 现只起 v6
-    （`/home/remote_host.lua`，端口 8100，`thread.create(fn):detach()`），端口
+    （`/home/host.lua`，端口 8100，`thread.create(fn):detach()`），端口
     8001 废弃，`remote_debug.lua` 已从仓库删除（软盘副本同步删除）。
     **单守护下的平台事实（均已实证，写代码前过一遍）**：
     - `os.sleep(n)` 存在且是墙钟 + `event.pull` 实现（`boot/02_os.lua:25-31`），
@@ -601,7 +601,7 @@ v6 每条回复回显消息 id（§4），客户端按 id 分流——**无 `tru
       所消除的。注意区分：竞争的是**原生** puller（普通进程）；`thread.create`
       出的线程是**注册消费者**（consume-then-broadcast），不饿死兄弟线程（第 13 条）。
     - **勿只改调用方端口变量起第二实例**：被加载的服务器脚本硬编码自己的 `PORT`
-      （`remote_host.lua:53` `PORT = 8100`），只改调用方变量会在**同端口**多起一个
+      （`host.lua:53` `PORT = 8100`），只改调用方变量会在**同端口**多起一个
       实例（重复帧）。起第二实例必须替换服务器脚本的端口常量（`start_rh2.lua` 即
       如此做，并断言替换恰好一次；第 22 条）。
 
@@ -610,7 +610,7 @@ v6 每条回复回显消息 id（§4），客户端按 id 分流——**无 `tru
 
     **现象**：把一个 31500B、含中文注释的文件用 v6 `read` 读回，只得到 **15962B**；
     在机器人本机用 `io.open("rb")` 自校验却是完整 `len=31500`（文件本身没坏）。
-    更隐蔽的一种：部署 `remote_host.lua` 后 size 完全正确（16989 字节）、
+    更隐蔽的一种：部署 `host.lua` 后 size 完全正确（16989 字节）、
     头尾字节也一致，但中间 `─`（U+2500, `e2 94 80`）被替换成 U+FFFD
     （`ef bf bd`）—— **等长替换**，所以任何 size/sum 之外的校验都可能漏掉。
 
@@ -683,7 +683,7 @@ v6 每条回复回显消息 id（§4），客户端按 id 分流——**无 `tru
     明写 `if (args.count == 0) { openPorts.clear() }` —— 无参 = 清空**全部**端口。本次为验证
     "僵尸端口能否清理"，在活的生产 modem 上跑了无参 `close()`，把正在服务的 8100 一起关掉：
     守护线程仍活着但收不到任何帧 → 表现为掉线，且 `open` 只在启动时调用一次（不会自愈）。
-    恢复：`reboot`（`computer.started` 会清空 openPorts，守护重新 open）或重跑 `remote_host.lua`。
+    恢复：`reboot`（`computer.started` 会清空 openPorts，守护重新 open）或重跑 `host.lua`。
     要测端口语义，只在**一次性端口**上测，或直接读源码。干净验证：`close(9997)` → 只关 9997，
     8100 不受影响；无参 `close()` → 8100 也被关。
 
@@ -695,7 +695,7 @@ v6 每条回复回显消息 id（§4），客户端按 id 分流——**无 `tru
     - `bin/lua.lua` 用 `load(buffer, "="..filename)` 加载脚本 → source 是 `=/mnt/3e9/x.lua`，
       **不带 `@` 前缀而是带 `=`**。只剥 `@` 会得到 `=/mnt/3e9` 这种带 `=` 的目录，`fs.exists` 永远失败。
     修法：逐级探测 level 1..4，取第一个"像本脚本路径"的 source（含 `/` 且以 `.lua` 结尾），
-    并**同时剥 `@` 与 `=`**。`remote_host.lua` / `start_all.lua` 的 `self_dir()` 均用此实现。
+    并**同时剥 `@` 与 `=`**。`host.lua` / `start_all.lua` 的 `self_dir()` 均用此实现。
 
 27. **OpenOS 的 `f:write` 与 `io.open` 失败不抛错，必须查返回值**（坑 #12 补充）：
     容量不足时 `f:write` 返回 `(nil,"not enough space")` **不抛错** → 静默截断。心跳/标记这类

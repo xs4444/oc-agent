@@ -87,10 +87,13 @@ function M.scan(opts)
     return nil, "no modem component"
   end
 
-  local ok_open, err = pcall(component.invoke, modem_addr, "open", port)
+  -- open 返回 false 表示端口**已经开着**（不是失败）。
+  -- 记录是否由本次调用打开，结束时只关自己开的，避免影响调用方的监听。
+  local ok_open, was_opened = pcall(component.invoke, modem_addr, "open", port)
   if not ok_open then
-    return nil, "cannot open port " .. port .. ": " .. tostring(err)
+    return nil, "cannot open port " .. port .. ": " .. tostring(was_opened)
   end
+  local opened_by_us = (was_opened == true)
 
   -- 广播探测帧。
   -- 借鉴 OC network 的 pingid：用递增 seq 区分多次扫描的回复，
@@ -138,6 +141,11 @@ function M.scan(opts)
         end
       end
     end
+  end
+
+  -- 只关自己开的端口（2026-11-25 review 修正：此前从不关闭）
+  if opened_by_us then
+    pcall(component.invoke, modem_addr, "close", port)
   end
 
   return hosts

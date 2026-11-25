@@ -756,8 +756,10 @@ local function handle_hw(sender, id, payload)
     for _, name in ipairs(names) do
       local ok_d, doc = pcall(component.doc, addr, name)
       local d = (ok_d and doc) and tostring(doc) or ""
-      -- 文档可能含换行，压成单行
-      d = d:gsub("%s+", " ")
+      -- 文档可能含换行，压成单行。
+      -- 同时剥掉控制字符（\x01/\x02 是 __list 的分隔符，若 doc 里出现
+      -- 会破坏客户端解析；%s 不匹配这些字符，必须显式处理）。
+      d = d:gsub("%s+", " "):gsub("[%z\1-\8\11\12\14-\31]", "")
       -- 用 \x02 分隔 name/doc：hw 的返回值用 \t 分隔多返回值，
       -- 若这里也用 \t 会被客户端当成第二个返回值（实测只收到第一行）。
       lines[#lines + 1] = name .. "\2" .. d

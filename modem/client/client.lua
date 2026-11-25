@@ -633,7 +633,9 @@ end
 -- 搜索**文件内容**（对齐 OC 的 grep.lua：Lua 正则，非 POSIX）
 -- 返回 {ok, matches={ "path:lineno:line", ... }, count}
 function M_h:search_content(pattern, root, max_results, timeout)
-  return M_h.search(self, pattern, root, max_results, timeout, true)
+  -- 用 self:search(...) 而非 M_h.search(self, ...)：前者是标准方法调用，
+  -- 且若将来 search 被包装/替换，这里自动跟随。
+  return self:search(pattern, root, max_results, timeout, true)
 end
 
 function M_h:search(pattern, root, max_results, timeout, content)

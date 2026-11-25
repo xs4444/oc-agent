@@ -159,17 +159,24 @@ function M.search(args)
 
   local results = {}
   local visited = 0
-  local MAX_VISIT = 2000  -- 防超大目录树撑爆 1MB 内存
+  local MAX_VISIT = 2000        -- 防超大目录树撑爆 1MB 内存
+  local MAX_SCAN_FILES = 200    -- content 模式最多收集的文件数
+
+  -- content 模式下 max_results 限制的是**命中数**，不是**收集的文件数**。
+  -- 若 walk 也按 max_results 截断，会只收集前 N 个文件就停，
+  -- 目标文件可能根本没被收集（实测：max_results=10、目录 100 个文件、
+  -- 目标在第 50 个 → 永远搜不到）。故 content 模式用 MAX_SCAN 单独限制。
+  local collect_limit = args.content and MAX_SCAN_FILES or max_results
 
   local function walk(dir, depth)
-    if depth > 6 or visited >= MAX_VISIT or #results >= max_results then
+    if depth > 6 or visited >= MAX_VISIT or #results >= collect_limit then
       return
     end
     local ok_l, iter = pcall(fs.list, dir)
     if not ok_l or not iter then return end
     for name in iter do
       visited = visited + 1
-      if visited >= MAX_VISIT or #results >= max_results then return end
+      if visited >= MAX_VISIT or #results >= collect_limit then return end
       local full = (dir == "/" and "/" or dir .. "/") .. name
       local ok_d, is_dir = pcall(fs.isDirectory, full)
       if ok_d and is_dir then
@@ -191,10 +198,9 @@ function M.search(args)
   if args.content then
     local hits = {}
     local scanned = 0
-    local MAX_SCAN = 200          -- 防 1MB 机器 OOM
     local MAX_FILE = 64 * 1024    -- 单文件上限，超了跳过
     for _, path in ipairs(results) do
-      if scanned >= MAX_SCAN or #hits >= max_results then break end
+      if scanned >= MAX_SCAN_FILES or #hits >= max_results then break end
       scanned = scanned + 1
       local ok_sz, size = pcall(fs.size, path)
       if ok_sz and type(size) == "number" and size > 0 and size <= MAX_FILE then
