@@ -182,7 +182,14 @@ T8 write+read 大（50KB）、T9 delete、T10 offline、T11 cancel）。以下�
         `component.doc(address, name)`（`api/component.md:5`）
       - `hw|<target>|__list` → 全部方法名 + 文档，走
         `component.methods(address)`（`api/component.md:12-13`），
-        不可用时回退遍历 `component.proxy`
+        不可用时回退遍历 `component.proxy`。
+        载荷格式：每行一个方法，行间 `\x01`，name/doc 间 `\x02`。
+        **没有元信息行** —— 客户端数行数即得 count。
+        （2026-11-25 review 修正：此前首行是自创的 `#addr=... total=N`，
+        客户端靠认 `#addr=` 前缀区分元信息与数据。但 `#` 前缀在 OC 源码
+        与 269 页文档里零匹配 —— OC 的 `lshw` 用表头 + 列对齐，不用前缀。
+        自创约定只存在于实现者脑中，改格式时客户端会静默把元信息当成
+        方法名。已删除。）
       - 客户端便捷方法：`h:hw_doc(target, method)` / `h:hw_list(target)`
       - **分隔符坑**（实测）：`__list` 的行分隔用 `\x01`、name/doc 分隔用
         `\x02`，**不能用 `\n` 或 `\t`** —— `hw` 的返回值本身用 `\t`

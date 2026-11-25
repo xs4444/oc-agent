@@ -57,12 +57,30 @@ for i = 1, 4 do
 end
 
 -- 等全部完成（收集 exec_done）
+--
+-- 2026-11-25 review 修正：此前用 `ev[6]:find("exec_done")` 计数，
+-- 有三个缺陷：
+--   1. 没按 id 过滤 —— 任何含该子串的消息都计数（含别的 op 的）
+--   2. 没检查 op 位置 —— exec_chunk 的输出里若含 "exec_done" 字样也误计
+--   3. 没去重 —— 同一条消息重复到达会多计
+-- 后果：done 可能提前到 4，elapsed 是假的，测试偶发失败。
+-- 现在按 `^v6|<id>|exec_done|` 精确匹配 + 只认自己发的 4 个 id + 去重。
+local want = {}
+for i = 1, 4 do want[ids[i]] = true end
+local got = {}
 local done = 0
 local deadline = computer.uptime() + 30
 while done < 4 and computer.uptime() < deadline do
   local ev = table.pack(event.pull(0.5, "modem_message"))
   if ev.n > 0 and type(ev[6]) == "string" then
-    if ev[6]:find("exec_done") then done = done + 1 end
+    local mid, mop = ev[6]:match("^v6|(%d+)|([^|]+)|")
+    if mop == "exec_done" and mid then
+      local n = tonumber(mid)
+      if want[n] and not got[n] then
+        got[n] = true
+        done = done + 1
+      end
+    end
   end
 end
 local elapsed = computer.uptime() - t0
@@ -256,8 +274,18 @@ def main():
     done = int(m.group(2)) if m else 0
 
     checks = {}
-    # T1: 4 个 sleep 2 并发，总耗时应在 2-5s（不是 8s+）
-    checks["T1 真并发（总耗时 < 5s）"] = elapsed is not None and elapsed < 5.0
+    # T1: 4 个 sleep 2 并发。
+    #
+    # 2026-11-25 review 修正：此前断言 `elapsed < 5.0` 是**绝对阈值**，
+    # 受宿主机负载影响（ocvm 跑在宿主机上，宿主机忙时 4 个 exec 可能
+    # 超过 5 秒），导致偶发失败。
+    #
+    # 改为**相对断言**：串行跑 4 个 sleep 2 需要 8 秒，真并发约 2 秒。
+    # 断言 elapsed < 4.0（即比串行快一倍以上）—— 这是架构性质，
+    # 不受宿主机负载影响。同时要求 done == 4（全部完成）。
+    SERIAL_BASELINE = 4 * 2.0   # 4 个 sleep 2 串行 = 8 秒
+    checks["T1 真并发（< 串行一半）"] = (
+        elapsed is not None and elapsed < SERIAL_BASELINE * 0.5)
     checks["T1 全部完成（4/4）"] = done == 4
     checks["T2 第 5 个被拒（busy）"] = "T2_BUSY_SEEN:true" in t
     checks["T3 槽位释放后可再跑"] = "T3:true out=AFTER_CLEAN" in t

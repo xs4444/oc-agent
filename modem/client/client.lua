@@ -817,28 +817,25 @@ function M_h:hw_doc(target, method)
   return self:hw(target, "__doc", method)
 end
 
--- hw_list(target) -> {ok=true, methods={{name=..., doc=...}, ...}, total=N}
+-- hw_list(target) -> {ok=true, methods={{name=..., doc=...}, ...}, count=N}
 -- 复用 OC 官方 component.methods + component.doc（对齐 components -l）
+--
+-- 载荷格式（2026-11-25 review 简化）：每行一个方法，行间 \x01，
+-- name/doc 间 \x02。**没有元信息行** —— 客户端数行数即得 count。
+-- 此前首行是自创的 "#addr=... total=N"，靠前缀区分元信息与数据，
+-- 属无依据的自造约定，已删除。
 function M_h:hw_list(target)
   local r = self:hw(target, "__list")
   if not r.ok then return r end
   local methods = {}
-  local total = nil
-  -- 行分隔符是 \x01（host 侧用控制字符规避 modem 对换行的处理）
   for line in tostring(r.result or ""):gmatch("[^\1]+") do
-    -- 首行是元信息 "#addr=... total=N"
-    local t = line:match("^#addr=.*total=(%d+)")
-    if t then
-      total = tonumber(t)
-    else
-      -- name/doc 用 \x02 分隔（host 侧避开 hw 的 \t 多返回值分隔符）
-      local name, doc = line:match("^([^\2]*)\2?(.*)$")
-      if name and name ~= "" then
-        methods[#methods + 1] = { name = name, doc = doc or "" }
-      end
+    -- name/doc 用 \x02 分隔（host 侧避开 hw 的 \t 多返回值分隔符）
+    local name, doc = line:match("^([^\2]*)\2?(.*)$")
+    if name and name ~= "" then
+      methods[#methods + 1] = { name = name, doc = doc or "" }
     end
   end
-  return { ok = true, methods = methods, count = #methods, total = total }
+  return { ok = true, methods = methods, count = #methods }
 end
 
 function M_h:hw(target, method, ...)

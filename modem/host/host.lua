@@ -764,13 +764,18 @@ local function handle_hw(sender, id, payload)
       -- 若这里也用 \t 会被客户端当成第二个返回值（实测只收到第一行）。
       lines[#lines + 1] = name .. "\2" .. d
     end
-    -- 首行带元信息（addr + 总数），便于客户端诊断
-    -- 用 \x01 作行分隔符：modem 传输对换行可能有特殊处理（实测 234 字节
+    -- 行分隔符用 \x01：modem 传输对换行可能有特殊处理（实测 234 字节
     -- 只送达 78 字节），改用不可见控制字符规避。
+    --
+    -- 不额外加元信息行（2026-11-25 review 修正）：此前首行是
+    -- "#addr=<地址> total=<N>"，客户端靠认 "#addr=" 前缀区分元信息与
+    -- 方法名。但 `#` 前缀是**自创约定**，OC 源码与 269 页文档里零匹配
+    -- （OC 的 lshw 用表头 + 列对齐，不用前缀）。自创约定只存在于实现者
+    -- 脑中，改格式时客户端会静默把元信息当成方法名。
+    -- 现在客户端直接数行数即可，无需元信息。
     local SEP = "\1"
-    local header = "#addr=" .. tostring(addr) .. " total=" .. #names
     send_reply(sender, string.format("v6|%s|hw_ok|ok|%s", id,
-      escape(header .. SEP .. table.concat(lines, SEP))))
+      escape(table.concat(lines, SEP))))
     return
   end
 
