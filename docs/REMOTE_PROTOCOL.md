@@ -133,7 +133,9 @@ T8 write+read 大（50KB）、T9 delete、T10 offline、T11 cancel）。以下�
       （`src/socket.lua:489-503`：`{name, socketType, localPort}`）
     - **客户端不要校验载荷内容**：收到 `pong` 即视为存活
       （`client.lua` 的 `h:ping()` 与 keepalive 均已改为不校验）
-  - `info` → `v6|id|info|ok|id=..|uptime=..|freeMem=..|totalMem=..|components=..|pd=modem/6.0`
+  - `info` → `v6|id|info|ok|id=..|uptime=..|freeMem=..|totalMem=..|components=..|arch=..|robot=..|pd=modem/6.0`
+    （`arch` / `robot` 为 2026-11-25 审计补全，来源
+    `Machine.scala` 的 `@Callback` 清单：`getArchitecture` / `isRobot`）
     （实际实现 `remote_debug/remote_host.lua:353-365` `get_info_payload()`，
     止于 `pd=modem/6.0`，**无 `oc=` 字段**：`require("opencomputers")` 真机不可用
     （`oc_require=false`），`oc=<version>` 未实现）
@@ -163,6 +165,20 @@ T8 write+read 大（50KB）、T9 delete、T10 offline、T11 cancel）。以下�
       edit_file/append_file/search_files，而 modem 只有 read/write/
       delete —— 机器人上做不了"精确替换一行"，只能整文件重写。
       实现抽到 `src/shared/shared/files.lua`，两端各自内联。
+  - `hw|<target>|<method>|<args>` → `v6|id|hw_ok|ok|<result>` /
+    `v6|id|hw_err|err|<reason>`。`target` 可为类型名（`computer`/`modem`）、
+    地址、或空串（= robot）。
+    - **元方法**（2026-11-25 审计补全，复用 OC 正式 API）：
+      - `hw|<target>|__doc|<method>` → 方法文档，走
+        `component.doc(address, name)`（`api/component.md:5`）
+      - `hw|<target>|__list` → 全部方法名 + 文档，走
+        `component.methods(address)`（`api/component.md:12-13`），
+        不可用时回退遍历 `component.proxy`
+      - 客户端便捷方法：`h:hw_doc(target, method)` / `h:hw_list(target)`
+      - **分隔符坑**（实测）：`__list` 的行分隔用 `\x01`、name/doc 分隔用
+        `\x02`，**不能用 `\n` 或 `\t`** —— `hw` 的返回值本身用 `\t`
+        分隔多返回值，用 `\t` 会被客户端当成第二个返回值（实测 20 个方法
+        只收到 1 个）
   - `lua|<script>` → **在守护进程内执行 Lua 脚本**（同进程，非子进程）。
     回 `v6|id|lua_ok|ok|<tostring(返回值)>` / `v6|id|lua_err|err|<错误>`。
     - 为什么必须有（2026-11-24）：agent 侧早有 `lua` op

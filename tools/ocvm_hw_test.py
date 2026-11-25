@@ -68,6 +68,36 @@ print("T4 ok=" .. tostring(r4.ok) .. " err=" .. tostring(r4.err))
 local r5 = h:hw("computer", "beep", 440, 0.1)
 print("T5 ok=" .. tostring(r5.ok) .. " result=" .. tostring(r5.result))
 
+-- T6: hw_list（复用 OC 官方 component.methods + component.doc）
+local r6 = h:hw_list("computer")
+print("T6 ok=" .. tostring(r6.ok) .. " count=" .. tostring(r6.count))
+if r6.ok and r6.methods then
+  local names = {}
+  for i = 1, math.min(5, #r6.methods) do
+    names[#names + 1] = r6.methods[i].name
+  end
+  print("T6 methods=" .. table.concat(names, ","))
+  -- 验证 doc 非空（component.doc 有返回）
+  local with_doc = 0
+  for _, m in ipairs(r6.methods) do
+    if m.doc and m.doc ~= "" then with_doc = with_doc + 1 end
+  end
+  print("T6 with_doc=" .. with_doc)
+end
+
+-- T7: hw_doc（单方法文档）
+local r7 = h:hw_doc("computer", "getArchitecture")
+print("T7 ok=" .. tostring(r7.ok) .. " doc_len=" .. tostring(r7.result and #tostring(r7.result) or 0))
+
+-- T8: info 含 arch / robot 字段
+local r8 = h:info()
+print("T8 ok=" .. tostring(r8.ok))
+if r8.ok and r8.info then
+  local arch = tostring(r8.info):match("arch=([^|]*)")
+  local robot = tostring(r8.info):match("robot=([^|]*)")
+  print("T8 arch=" .. tostring(arch) .. " robot=" .. tostring(robot))
+end
+
 h:close()
 print("ALL_DONE")
 """
@@ -200,7 +230,7 @@ def main():
     print("A BOOT OK", flush=True)
     a.send("lua /srv.lua")
     a.pump(6)
-    print("A:", a.text()[-300:], flush=True)
+    print("A_FULL:", a.text()[-3000:], flush=True)
 
     print("=== 启动 B（测试）===", flush=True)
     b = Ocvm("tmp_hwB")

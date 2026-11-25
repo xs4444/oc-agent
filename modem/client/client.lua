@@ -794,6 +794,36 @@ end
 --   h:hw("", "moveYTo", 2)              -- 简写：第一个 robot 组件
 --
 -- 返回 results 是全部返回值的数组（多数组件方法返回 1-2 个值）。
+-- hw_doc(target, method) -> {ok=true, doc=...}
+-- 复用 OC 官方 component.doc（对齐 components -l 的文档来源）
+function M_h:hw_doc(target, method)
+  return self:hw(target, "__doc", method)
+end
+
+-- hw_list(target) -> {ok=true, methods={{name=..., doc=...}, ...}, total=N}
+-- 复用 OC 官方 component.methods + component.doc（对齐 components -l）
+function M_h:hw_list(target)
+  local r = self:hw(target, "__list")
+  if not r.ok then return r end
+  local methods = {}
+  local total = nil
+  -- 行分隔符是 \x01（host 侧用控制字符规避 modem 对换行的处理）
+  for line in tostring(r.result or ""):gmatch("[^\1]+") do
+    -- 首行是元信息 "#addr=... total=N"
+    local t = line:match("^#addr=.*total=(%d+)")
+    if t then
+      total = tonumber(t)
+    else
+      -- name/doc 用 \x02 分隔（host 侧避开 hw 的 \t 多返回值分隔符）
+      local name, doc = line:match("^([^\2]*)\2?(.*)$")
+      if name and name ~= "" then
+        methods[#methods + 1] = { name = name, doc = doc or "" }
+      end
+    end
+  end
+  return { ok = true, methods = methods, count = #methods, total = total }
+end
+
 function M_h:hw(target, method, ...)
   if type(method) ~= "string" or method == "" then
     return { ok = false, err = "hw: method must be a non-empty string" }

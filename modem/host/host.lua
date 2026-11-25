@@ -660,10 +660,13 @@ local function hw_resolve_target(target)
     return addr
   end
   -- computer 是特殊组件：component.list("computer") 可能为空，
-  -- 但 computer.address() 始终可用。用 computer 组件自身兜底。
+  -- 但 component.computer 代理始终可用。
+  -- 注意（2026-11-25 ocvm 实测）：proxy 上的 `address` 是**字符串字段**，
+  -- 不是函数 —— 写成 `component.computer.address()` 会报
+  -- "attempt to call a string value (field 'address')"。
   if target == "computer" then
-    local ok, caddr = pcall(function() return component.computer.address() end)
-    if ok and caddr then
+    local ok, caddr = pcall(function() return component.computer.address end)
+    if ok and type(caddr) == "string" then
       return caddr
     end
   end
@@ -700,6 +703,66 @@ local function handle_hw(sender, id, payload)
     for piece in (argstr .. "\t"):gmatch("([^\t]*)\t") do
       args[#args + 1] = hw_parse_arg(piece)
     end
+  end
+
+  -- 元方法（2026-11-25 审计补全，复用 OC 官方 API）
+  -- 依据 repos/opencomputers/.../loot/openos/bin/components.lua:33-45：
+  --   `component.doc(address, name)` 取方法文档
+  --   `component.proxy(address)` 遍历取方法名
+  -- 这两个是 OC 正式 API，比我们自建的方法枚举更稳。
+  if method == "__doc" then
+    local ok_d, doc = pcall(component.doc, addr, args[1])
+    if not ok_d then
+      send_reply(sender, string.format("v6|%s|hw_err|err|%s", id, escape(tostring(doc))))
+      return
+    end
+    send_reply(sender, string.format("v6|%s|hw_ok|ok|%s", id, escape(tostring(doc or ""))))
+    return
+  end
+
+  if method == "__list" then
+    -- 列出该组件的所有方法名（含文档），对齐 components -l 的输出。
+    -- 优先用 OC 正式 API `component.methods(address)`
+    -- （api/component.md:12-13：返回 {方法名 = 是否直接调用}），
+    -- 它比遍历 proxy 可靠 —— proxy 在部分实现（如 ocvm）里只暴露少数成员。
+    local names = {}
+    local ok_m, methods = pcall(component.methods, addr)
+    if ok_m and type(methods) == "table" then
+      for name in pairs(methods) do names[#names + 1] = name end
+    end
+    -- 回退：methods 不可用时遍历 proxy
+    if #names == 0 then
+      local ok_p, proxy = pcall(component.proxy, addr)
+      if ok_p and proxy then
+        for name, member in pairs(proxy) do
+          local t = type(member)
+          if t == "table" or t == "function" then names[#names + 1] = name end
+        end
+      end
+    end
+    if #names == 0 then
+      send_reply(sender, string.format("v6|%s|hw_err|err|no methods for %s", id, escape(tostring(addr))))
+      return
+    end
+    table.sort(names)
+    local lines = {}
+    for _, name in ipairs(names) do
+      local ok_d, doc = pcall(component.doc, addr, name)
+      local d = (ok_d and doc) and tostring(doc) or ""
+      -- 文档可能含换行，压成单行
+      d = d:gsub("%s+", " ")
+      -- 用 \x02 分隔 name/doc：hw 的返回值用 \t 分隔多返回值，
+      -- 若这里也用 \t 会被客户端当成第二个返回值（实测只收到第一行）。
+      lines[#lines + 1] = name .. "\2" .. d
+    end
+    -- 首行带元信息（addr + 总数），便于客户端诊断
+    -- 用 \x01 作行分隔符：modem 传输对换行可能有特殊处理（实测 234 字节
+    -- 只送达 78 字节），改用不可见控制字符规避。
+    local SEP = "\1"
+    local header = "#addr=" .. tostring(addr) .. " total=" .. #names
+    send_reply(sender, string.format("v6|%s|hw_ok|ok|%s", id,
+      escape(header .. SEP .. table.concat(lines, SEP))))
+    return
   end
 
   local ok, r1, r2, r3 = pcall(component.invoke, addr, method, table.unpack(args))
@@ -1122,12 +1185,27 @@ local function get_info_payload()
     comps[#comps + 1] = ctype
   end
   table.sort(comps)
+
+  -- arch / robot（2026-11-25 审计补全）
+  -- 依据 repos/opencomputers/src/main/scala/li/cil/oc/server/machine/Machine.scala
+  -- 的 @Callback 清单：getArchitecture / isRobot 都是正式 API。
+  -- 用 pcall 保护：ocvm 未实现部分 computer 方法。
+  local arch = "?"
+  local ok_a, a = pcall(function() return computer.getArchitecture() end)
+  if ok_a and type(a) == "string" then arch = a end
+
+  local is_robot = "false"
+  local ok_r, r = pcall(function() return computer.isRobot() end)
+  if ok_r and r then is_robot = "true" end
+
   return "id=" .. tostring(computer_address())
     .. "|host=" .. get_hostname()
     .. "|uptime=" .. string.format("%.1f", computer_uptime())
     .. "|freeMem=" .. tostring(computer_freeMemory())
     .. "|totalMem=" .. tostring(computer_totalMemory())
     .. "|components=" .. table.concat(comps, ",")
+    .. "|arch=" .. arch
+    .. "|robot=" .. is_robot
     .. "|pd=modem/6.0"
 end
 
