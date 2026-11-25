@@ -140,16 +140,29 @@ end
 -- 查某个模块是否可用（不 require，只查文件存在）
 function M.has(name)
   if type(name) ~= "string" or name == "" then return false end
+
+  -- 优先用 OC 正式 API `package.searchpath`（lib/package.lua:25-45）：
+  -- 它按 package.path 查找，自动处理 os.getenv("PWD") 相对路径。
+  -- 比手写遍历少 15 行，且与 require 的实际行为一致。
+  local ok_pkg, pkg = pcall(require, "package")
+  if ok_pkg and pkg and pkg.searchpath then
+    local ok_sp, found = pcall(pkg.searchpath, name, pkg.path or "")
+    if ok_sp and found then return true, found end
+  end
+
+  -- 回退：手写遍历（package.searchpath 不可用时）
   local ok_fs, fs = pcall(require, "filesystem")
-  if not ok_fs or not fs then return false end
-  for _, dir in ipairs(path_dirs()) do
-    for _, cand in ipairs({ dir .. "/" .. name .. ".lua",
-                            dir .. "/" .. name .. "/init.lua" }) do
-      local ok_e, exists = pcall(fs.exists, cand)
-      if ok_e and exists then return true, cand end
+  if ok_fs and fs then
+    for _, dir in ipairs(path_dirs()) do
+      for _, cand in ipairs({ dir .. "/" .. name .. ".lua",
+                              dir .. "/" .. name .. "/init.lua" }) do
+        local ok_e, exists = pcall(fs.exists, cand)
+        if ok_e and exists then return true, cand end
+      end
     end
   end
-  -- 组件库
+
+  -- 组件库（不在 package.path，必须单独查）
   local comp_lib = "/lib/component/" .. name .. "/lib/" .. name .. ".lua"
   local ok_e, exists = pcall(fs.exists, comp_lib)
   if ok_e and exists then return true, comp_lib end

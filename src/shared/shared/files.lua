@@ -132,8 +132,9 @@ function M.append(args)
   return "Appended " .. #(args.content or "") .. " bytes to " .. path, false
 end
 
--- 按 glob 模式搜索文件内容（纯 Lua，无 shell）。
--- args: {pattern, path?, max_results?}
+-- 按 glob 模式搜索文件名（纯 Lua，无 shell）。
+-- args: {pattern, path?, max_results?, content?}
+--   content = true 时改为搜索**文件内容**（对齐 OC 的 grep.lua）
 -- 返回: (result_string, is_err)
 function M.search(args)
   local pattern = args.pattern
@@ -173,12 +174,54 @@ function M.search(args)
       local ok_d, is_dir = pcall(fs.isDirectory, full)
       if ok_d and is_dir then
         walk(full, depth + 1)
+      elseif args.content then
+        -- 内容搜索模式：pattern 是**内容正则**，不是文件名 glob，
+        -- 所以收集所有文件（由后面的内容匹配筛选）。
+        results[#results + 1] = full
       elseif name:match(pat) then
         results[#results + 1] = full
       end
     end
   end
   walk(root, 0)
+
+  -- 内容搜索模式（对齐 OC 的 grep.lua：Lua 正则，非 POSIX）
+  -- 为什么加（2026-11-25 审计）：OC 的 grep 支持内容搜索，我们只按文件名。
+  -- agent 常需要"哪个文件里有这个函数"，只搜文件名不够。
+  if args.content then
+    local hits = {}
+    local scanned = 0
+    local MAX_SCAN = 200          -- 防 1MB 机器 OOM
+    local MAX_FILE = 64 * 1024    -- 单文件上限，超了跳过
+    for _, path in ipairs(results) do
+      if scanned >= MAX_SCAN or #hits >= max_results then break end
+      scanned = scanned + 1
+      local ok_sz, size = pcall(fs.size, path)
+      if ok_sz and type(size) == "number" and size > 0 and size <= MAX_FILE then
+        local f = io.open(path, "rb")
+        if f then
+          local body = f:read("*a")
+          f:close()
+          if body then
+            local lineno = 0
+            for line in body:gmatch("[^\n]*") do
+              lineno = lineno + 1
+              -- pcall 保护：用户给的正则可能非法
+              local ok_m, matched = pcall(string.match, line, pattern)
+              if ok_m and matched then
+                hits[#hits + 1] = path .. ":" .. lineno .. ":" .. line:sub(1, 120)
+                if #hits >= max_results then break end
+              end
+            end
+          end
+        end
+      end
+    end
+    if #hits == 0 then
+      return "No content matches for '" .. pattern .. "' in " .. root, false
+    end
+    return table.concat(hits, "\n"), false
+  end
 
   if #results == 0 then
     return "No matches for '" .. pattern .. "' in " .. root, false

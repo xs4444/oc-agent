@@ -41,6 +41,10 @@ mkdir -p /tmp/ocdocs && tar -xf docs_pack/oc-docs.tar -C /tmp/ocdocs
 输出 `docs_pack/`）。`wiki/markdown/` 被 gitignore 排除（tar 的解包产物，
 避免重复存储）。
 
+**OC 能力清单**：`docs/OC_INVENTORY.md`（2026-11-25 全面审计）——
+三层能力（26 个 Lua 库 / 56 个组件 / 59 个程序 + 10 张软盘）、
+重复造轮子审计结论、OC 有而我们没有的能力清单。**动手前先看它。**
+
 **查 API 的正确顺序**：
 1. `docs_pack/oc-docs.tar` 解包后的 `component/*.md` / `api/*.md`（官方文档）
 2. `wiki/reference/`（精选精炼版）

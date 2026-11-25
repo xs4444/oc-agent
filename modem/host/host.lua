@@ -670,6 +670,13 @@ local function hw_resolve_target(target)
       return caddr
     end
   end
+  -- 用 OC 正式 API `component.get` 解析缩写地址（api/component.md:24-25）
+  -- 它支持按类型过滤，且与 component.proxy 的解析规则一致。
+  local ok_get, full = pcall(component.get, target)
+  if ok_get and type(full) == "string" then
+    return full
+  end
+
   -- 再当地址试
   local ok, ctype = pcall(component.type, target)
   if ok and ctype then
@@ -1060,18 +1067,23 @@ local function handle_append(sender, id, payload)
     is_err and "err" or "ok", is_err and "err" or "ok", escape(result)))
 end
 
--- search: 按 glob 找文件。payload = <pattern>|<root>|<max_results>
+-- search: 按 glob 找文件。payload = <pattern>|<root>|<max_results>|<content?>
+-- content = "1" 时改为搜索文件内容（对齐 OC 的 grep.lua）
 local function handle_search(sender, id, payload)
   local raw = unescape(payload or "")
   local pattern, rest = split_first_unescaped(raw)
-  local root, max_s = nil, nil
+  local root, max_s, content_flag = nil, nil, nil
   if rest then
-    root, max_s = split_first_unescaped(rest)
+    root, rest = split_first_unescaped(rest)
+    if rest then
+      max_s, content_flag = split_first_unescaped(rest)
+    end
   end
   local result, is_err = files.search({
     pattern = pattern,
     path = (root and root ~= "") and root or nil,
     max_results = tonumber(max_s),
+    content = (content_flag == "1"),
   })
   send_reply(sender, string.format("v6|%s|search_%s|%s|%s", id,
     is_err and "err" or "ok", is_err and "err" or "ok", escape(result)))

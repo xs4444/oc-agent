@@ -157,10 +157,19 @@ T8 write+read 大（50KB）、T9 delete、T10 offline、T11 cancel）。以下�
     超过请用 read + append）。多处匹配且未指定 `all` 时拒绝。
   - `append|<path>|<content>` → 追加（不读原文件，比 edit 便宜）。
     回 `v6|id|append_ok|ok|Appended N bytes to <path>`
-  - `search|<pattern>|<root>|<max>` → 按 glob（`*`/`?`）找文件，纯 Lua
-    无 shell。回 `v6|id|search_ok|ok|<path>\n<path>...`；无匹配回
+  - `search|<pattern>|<root>|<max>|<content?>` → 按 glob（`*`/`?`）找文件，
+    纯 Lua 无 shell。回 `v6|id|search_ok|ok|<path>\n<path>...`；无匹配回
     `No matches for '<pattern>' in <root>`。遍历上限 2000 项 / 深度 6
     （防 1MB 机器 OOM）。
+    - **`content=1` 时改为搜索文件内容**（2026-11-25 审计补全，对齐 OC 的
+      `bin/grep.lua`）：`pattern` 是 **Lua 正则**（不是 glob，也不是 POSIX），
+      回 `<path>:<lineno>:<line>` 每行一条；无匹配回
+      `No content matches for '<pattern>' in <root>`。
+      单文件上限 64KB、最多扫 200 个文件（1MB 机器约束）。
+      客户端便捷方法：`h:search_content(pattern, root, max, timeout)`。
+    - **坑**：无匹配时服务端回的是提示文本，客户端**不能**把它当匹配项
+      （否则 `#matches > 0` 误判）。`client.lua` 已按 `^No matches for ` /
+      `^No content matches for ` 前缀过滤。
     - 这三个 op 是 2026-11-24 内聚审计新增：agent 有
       edit_file/append_file/search_files，而 modem 只有 read/write/
       delete —— 机器人上做不了"精确替换一行"，只能整文件重写。

@@ -102,7 +102,25 @@ chk("T6_search", r.ok and #r.matches > 0, "matches=" .. tostring(#r.matches))
 r = h:search("nonexistent_pattern_xyz_*.lua", "/home")
 chk("T7_no_match", r.ok and r.raw:find("No matches") ~= nil, tostring(r.raw))
 
+-- T8: search_content 内容搜索（对齐 OC 的 grep.lua）
+-- 先写一个含已知内容的文件
+h:write("/home/content_probe.txt", "alpha beta\\ngamma DELTA_TARGET\\nomega\\n")
+r = h:search_content("DELTA_TARGET", "/home", 10)
+chk("T8_content_search", r.ok and #r.matches > 0,
+    "matches=" .. tostring(#r.matches) .. " raw=" .. tostring(r.raw):sub(1, 80))
+
+-- T9: search_content 用 Lua 正则（OC grep 也是 Lua 正则，非 POSIX）
+r = h:search_content("DELTA_%a+", "/home", 10)
+chk("T9_content_regex", r.ok and #r.matches > 0,
+    "matches=" .. tostring(#r.matches))
+
+-- T10: search_content 无匹配
+r = h:search_content("NO_SUCH_CONTENT_XYZ", "/home", 10)
+chk("T10_content_no_match", r.ok and r.raw:find("No content matches") ~= nil,
+    tostring(r.raw):sub(1, 80))
+
 -- 清理
+h:delete("/home/content_probe.txt")
 h:delete(P)
 h:close()
 print("ALL_DONE")

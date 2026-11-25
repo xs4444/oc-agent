@@ -629,12 +629,20 @@ end
 
 -- search(pattern, root?, max_results?) → {ok=true, matches={...}} | {ok=false, err=...}
 -- 按 glob 模式（* 和 ?）找文件，纯 Lua 无 shell。
-function M_h:search(pattern, root, max_results, timeout)
+-- search_content(pattern, root, max_results, timeout)
+-- 搜索**文件内容**（对齐 OC 的 grep.lua：Lua 正则，非 POSIX）
+-- 返回 {ok, matches={ "path:lineno:line", ... }, count}
+function M_h:search_content(pattern, root, max_results, timeout)
+  return M_h.search(self, pattern, root, max_results, timeout, true)
+end
+
+function M_h:search(pattern, root, max_results, timeout, content)
   if type(pattern) ~= "string" or pattern == "" then
     return { ok = false, err = "search: pattern must be a non-empty string" }
   end
   local payload = v6_escape(pattern) .. "|" .. v6_escape(root or "")
     .. "|" .. tostring(max_results or "")
+    .. "|" .. (content and "1" or "")
   local id = v6_next_id(self)
   local ok, err = v6_send(self, string.format("v6|%d|search|%s", id, payload))
   if not ok then
@@ -648,10 +656,17 @@ function M_h:search(pattern, root, max_results, timeout)
     return { ok = false, err = frame.payload }
   end
   local matches = {}
-  for line in (frame.payload or ""):gmatch("[^\n]+") do
-    matches[#matches + 1] = line
+  local raw = frame.payload or ""
+  -- 无匹配时服务端回 "No matches for ..." / "No content matches for ..."，
+  -- 那不是匹配项，不能塞进 matches（否则调用方 #matches > 0 会误判）。
+  local is_empty = raw:find("^No matches for ") ~= nil
+    or raw:find("^No content matches for ") ~= nil
+  if not is_empty then
+    for line in raw:gmatch("[^\n]+") do
+      matches[#matches + 1] = line
+    end
   end
-  return { ok = true, matches = matches, raw = frame.payload }
+  return { ok = true, matches = matches, raw = raw }
 end
 
 -- cancel(target_id) → {ok=true, cancelled=id} | {ok=false, err=...} | offline
