@@ -847,12 +847,27 @@ local function handle_exec(sender, id, payload)
       local shell = require("shell")
       local fsmod = require("filesystem")
 
-      -- 执行前空间预检（2026-11-25 磁盘风险修复）
-      -- 命令输出无上限，若盘已接近满则直接拒绝，避免"跑到一半撑死
-      -- 守护自己的心跳"。
+      -- 执行前空间预检。
+      --
+      -- 2026-11-25 修正：此前用 `fsmod.spaceAvailable(TMP_DIR)` —— 但
+      -- **OC 没有这个函数**（全仓 grep 零匹配；`filesystem` 库只导出
+      -- canonical/concat/get/realPath/mount/path/name/proxy/exists/
+      -- isDirectory/list/open）。pcall 吞掉了"函数不存在"的错误，
+      -- free 恒为 0，`if free > 0` 永远为假 —— 预检从未生效。
+      --
+      -- OC 的正确接口是文件系统代理上的 spaceUsed()/spaceTotal()
+      -- （Capacity.scala:20-22，`bin/df.lua:47` 就是这么用的）。
+      -- 注意 spaceTotal 可能是 math.huge（只读盘/无限容量），此时跳过检查。
       local free = 0
-      local ok_free, fv = pcall(fsmod.spaceAvailable, TMP_DIR)
-      if ok_free and type(fv) == "number" then free = fv end
+      local ok_proxy, proxy = pcall(fsmod.get, TMP_DIR)
+      if ok_proxy and proxy then
+        local ok_u, used = pcall(function() return proxy.spaceUsed() end)
+        local ok_t, total = pcall(function() return proxy.spaceTotal() end)
+        if ok_u and ok_t and type(used) == "number" and type(total) == "number"
+           and total ~= math.huge then
+          free = total - used
+        end
+      end
       if free > 0 and free < EXEC_OUTPUT_MAX then
         error(string.format(
           "insufficient disk space: %d bytes free, need >= %d (exec output cap)",
@@ -975,6 +990,28 @@ local function handle_write(sender, id, payload)
   if size > MAX_WRITE_SIZE then
     send_reply(sender, string.format("v6|%s|write_done|err|write: size > %d (max)", id, MAX_WRITE_SIZE))
     return
+  end
+  -- 磁盘预检（2026-11-25）：提前拒绝，不浪费传输。
+  -- 用 OC 的 spaceUsed()/spaceTotal()（Capacity.scala:20-22），
+  -- 不是不存在的 spaceAvailable。spaceTotal 为 math.huge 时跳过。
+  do
+    local ok_fs, fsmod = pcall(require, "filesystem")
+    if ok_fs and fsmod then
+      local ok_proxy, proxy = pcall(fsmod.get, TMP_DIR)
+      if ok_proxy and proxy then
+        local ok_u, used = pcall(function() return proxy.spaceUsed() end)
+        local ok_t, total = pcall(function() return proxy.spaceTotal() end)
+        if ok_u and ok_t and type(used) == "number" and type(total) == "number"
+           and total ~= math.huge then
+          local free = total - used
+          if free < size then
+            send_reply(sender, string.format(
+              "v6|%s|write_done|err|insufficient disk: need %d, have %d", id, size, free))
+            return
+          end
+        end
+      end
+    end
   end
   if write_count() + exec_count() >= MAX_TRANSFERS then
     send_reply(sender, string.format("v6|%s|write_done|err|busy (max %d concurrent transfers)", id, MAX_TRANSFERS))

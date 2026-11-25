@@ -324,8 +324,20 @@ OC `NetworkCard` 单包 8192B，payload 里 `|`/`\` 转义最坏 2x 膨胀：
 OC 的盘只有 1-4MB，任何无上限的持久化都会撑满盘导致系统死亡。
 
 - **exec 输出上限 `EXEC_OUTPUT_MAX = 256KB`**（out/err 各自）。
-  - **执行前预检**：`spaceAvailable(TMP_DIR) < EXEC_OUTPUT_MAX` 直接拒绝，
+  - **执行前预检**：磁盘剩余 < `EXEC_OUTPUT_MAX` 直接拒绝，
     避免"跑到一半撑死守护自己的心跳"。
+    - **2026-11-25 修正**：此前写的是 `spaceAvailable(TMP_DIR)` ——
+      但 **OC 没有这个函数**（全仓 grep 零匹配；`filesystem` 库只导出
+      canonical/concat/get/realPath/mount/path/name/proxy/exists/
+      isDirectory/list/open）。`pcall` 吞掉了"函数不存在"的错误，
+      `free` 恒为 0，`if free > 0` 永远为假 —— **预检从未生效**。
+    - **OC 的正确接口**：文件系统代理上的 `spaceUsed()` / `spaceTotal()`
+      （`Capacity.scala:20-22`，`bin/df.lua:47` 就是这么用的）。
+      `spaceTotal` 可能是 `math.huge`（只读盘/无限容量），此时跳过检查。
+    - **OC 自己的防护**：底层写入会**抛异常**
+      `IOException("not enough space")`（`Capacity.scala:131-136`），
+      不是返回 `nil`。所以即使预检漏了，`f:write` 也会抛错 ——
+      但**必须用 pcall 包住**，否则异常会冒泡杀掉守护线程。
   - **执行后截断**：`shell.execute` 是阻塞的，执行中无法干预，故执行完
     检查文件大小，超限截断到 256KB 并追加 `...(truncated: N bytes total)`。
   - **明确告知**：截断时额外发一帧 `exec_chunk|ok|warn|output truncated...`，
@@ -334,6 +346,9 @@ OC 的盘只有 1-4MB，任何无上限的持久化都会撑满盘导致系统�
     `cat /dev/urandom` 会一直写直到盘满 → `f:write` 返回
     `(nil,"not enough space")` 但不抛错（坑 #12）→ 心跳写不进去 →
     判活失效 → 整个通道瘫痪。
+- **`write` op 磁盘预检（2026-11-25 新增）**：`size > 剩余空间` 时
+  提前拒绝（`write_done|err|insufficient disk: need N, have M`），
+  不浪费传输。此前只检查 `size > MAX_WRITE_SIZE`，不看磁盘剩余。
 - **临时文件目录 `TMP_DIR`**：与心跳同源（`resolve_beat_dir()` 的可写性
   探测结果），不再硬编码 `/home`。此前若 `/home` 只读，exec/write 全部
   失败而心跳正常 —— 不一致。
