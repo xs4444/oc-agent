@@ -1,28 +1,28 @@
 {
   "files": {
-    "chat.lua": 25959,
-    "config.lua": 13814,
+    "chat.lua": 28152,
+    "config.lua": 18219,
     "debug.lua": 16478,
     "execute.lua": 3404,
     "http.lua": 14384,
-    "init.lua": 139122,
+    "init.lua": 139542,
     "interrupt.lua": 4297,
     "json.lua": 10581,
-    "patch.lua": 10648,
-    "remote.lua": 38151,
+    "patch.lua": 10639,
+    "remote.lua": 40532,
     "selftest.lua": 19512,
-    "session.lua": 45367,
+    "session.lua": 47027,
     "subagent.lua": 11846,
     "tools.lua": 5913,
     "tools/compact.lua": 3277,
     "tools/file.lua": 16361,
     "tools/question.lua": 2059,
     "tools/search.lua": 14934,
-    "tools/shell.lua": 7347,
+    "tools/shell.lua": 9113,
     "tools/subagent.lua": 9228,
     "tui.lua": 106559,
     "wcwidth.lua": 3353,
     "docs.lua": 16742
   },
-  "version": "2026-09-14T1521"
+  "version": "2026-11-29T0840"
 }

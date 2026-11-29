@@ -24,7 +24,7 @@ package.preload["shared.clock"] = function()
 --   remote_client.lua / src/agent/patch.lua 三处，各自 pcall 兜底，
 --   且**回退链不一致**（agent 有 realTime 回退，ocremote 没有）。
 --
--- ★ 硬规则（docs/REMOTE_PROTOCOL.md §8 实证坑清单）：
+-- 硬规则（docs/REMOTE_PROTOCOL.md §8 实证坑清单）：
 --   所有 deadline 必须用**墙钟**，**绝不可用 os.clock()** ——
 --   它是 CPU 时间。等回复时线程挂起、CPU 时间不走 → deadline
 --   永不触发 → 探测线程永久挂起（c110 事故：机器人没电，主控侧
@@ -3250,7 +3250,7 @@ local function build_system_prompt()
     .. "2. `man <component-type>` or the offline docs for method details\n"
     .. "3. Call a method: write_file a script (e.g. /tmp/c.lua) with `local r = component.invoke(\"<address>\", \"<method>\", <Lua literal args>)` and `io.open(\"/tmp/c_out.txt\",\"w\"):write(tostring(r))`, then `lua /tmp/c.lua; cat /tmp/c_out.txt` (no lua -e; boolean/table args need real Lua — the shell can't carry them inline)\n\n"
     .. "REMOTE-CONTROL SCRIPTING (a peer computer over the modem — read this BEFORE writing any modem/Lua probe):\n"
-    .. "Use the ready-made client library instead of hand-rolling packet code: `local remote = dofile(\"/home/remote_client.lua\")` then `remote.connect(addr, {modem=<your modem addr>, port=8100})` gives you h:ping()/info()/exec()/read()/write()/delete()/cancel(). Each returns a table {ok=..., out=..., err=..., offline=...}. Hand-written send+recv loops are the #1 cause of hung probes.\n"
+    .. "Use the ready-made client library instead of hand-rolling packet code: `local client = dofile(\"/home/client.lua\")` then `client.connect(addr, {modem=<your modem addr>, port=8100})` gives you h:ping()/info()/exec()/read()/write()/delete()/cancel(). Each returns a table {ok=..., out=..., err=..., offline=...}. Hand-written send+recv loops are the #1 cause of hung probes.\n"
     .. "!!! NEVER use `os.clock()` as a timeout/deadline. It measures CPU time, and a thread parked in event.pull does not consume CPU — so the clock FREEZES and any `while os.clock() < deadline` loop NEVER EXITS (measured: 0.047s of os.clock over 15s of wall time; an 8s timeout ran 75s+ and had to be hard-capped). This exact bug has caused repeated outages. ALWAYS use the wall clock: `local computer = require(\"computer\"); local deadline = computer.uptime() + timeout; while computer.uptime() < deadline do event.pull(0.25) end`.\n"
     .. "Waiting: `os.sleep(n)` EXISTS and is a proper yielding wall-clock wait (it needs require nothing; it is not the same as computer.sleep, which is nil on OpenOS). Use `os.sleep(n)` — do not hand-roll sleep loops.\n"
     .. "Ports: the only remote-control port is 8100 (the v6 protocol). Port 8001 and the old v5 `remote_debug.lua` are RETIRED and deleted — sending to 8001 gets zero replies forever. Do not write probes against 8001.\n"
@@ -8146,8 +8146,8 @@ local GUARDS = {
 local RETIRED_PORT_HINT = "port 8001 is RETIRED (the v5 remote_debug.lua daemon was deleted) "
   .. "and will never reply — probing it just hangs. The live remote-control port is 8100 "
   .. "(v6). Use the client library instead of hand-written modem code: "
-  .. "`local remote = dofile(\"/home/remote_client.lua\")` then "
-  .. "`remote.connect(<modem addr>, {modem=<your modem addr>, port=8100})`. "
+  .. "`local client = dofile(\"/home/client.lua\")` then "
+  .. "`client.connect(<modem addr>, {modem=<your modem addr>, port=8100})`. "
   .. "Also: NEVER use os.clock() as a timeout (it freezes while event.pull waits) — use computer.uptime()."
 
 local function guard_command(cmd)

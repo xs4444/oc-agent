@@ -38,8 +38,8 @@ local GUARDS = {
 local RETIRED_PORT_HINT = "port 8001 is RETIRED (the v5 remote_debug.lua daemon was deleted) "
   .. "and will never reply — probing it just hangs. The live remote-control port is 8100 "
   .. "(v6). Use the client library instead of hand-written modem code: "
-  .. "`local remote = dofile(\"/home/remote_client.lua\")` then "
-  .. "`remote.connect(<modem addr>, {modem=<your modem addr>, port=8100})`. "
+  .. "`local client = dofile(\"/home/client.lua\")` then "
+  .. "`client.connect(<modem addr>, {modem=<your modem addr>, port=8100})`. "
   .. "Also: NEVER use os.clock() as a timeout (it freezes while event.pull waits) — use computer.uptime()."
 
 local function guard_command(cmd)

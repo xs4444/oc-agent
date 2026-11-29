@@ -23,7 +23,17 @@ if hasattr(sys.stdout, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-LUA = os.path.join(ROOT, "lua_portable", "bin", "lua.exe")
+# Lua 解释器：优先用仓库自带的 portable 版（Windows），
+# 没有就回退到系统 lua5.3（Linux/macOS）。
+# 2026-11-29 修正：此前硬编码 lua.exe，在 Linux 上直接 FileNotFoundError。
+_LUA_CANDS = [
+    os.path.join(ROOT, "lua_portable", "bin", "lua.exe"),
+    os.path.join(ROOT, "lua_portable", "bin", "lua"),
+    "lua5.3",
+    "lua",
+]
+LUA = next((c for c in _LUA_CANDS
+            if os.path.sep not in c or os.path.exists(c)), _LUA_CANDS[-1])
 TEST_HARNESS = os.path.join(ROOT, "test_harness")
 
 

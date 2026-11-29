@@ -119,7 +119,11 @@ def build_one(src_rel, out_name, check_only):
     out_path = os.path.join(DIST_DIR, out_name)
     with open(out_path, "w", encoding="utf-8", newline="\n") as f:
         f.write(src)
-    print(f"  BUILT {out_name}: {len(src)} bytes, {total} module(s) inlined")
+    # 必须报**字节数**，不是字符数：源码含大量中文注释（1 字符 = 3 字节），
+    # len(src) 给出的是字符数，比实际落地尺寸小 28%。
+    # 2026-11-29 实测：host.lua 报 76,329 字符，实际 96,967 字节。
+    nbytes = len(src.encode("utf-8"))
+    print(f"  BUILT {out_name}: {nbytes} bytes, {total} module(s) inlined")
     return True
 
 
