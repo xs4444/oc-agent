@@ -214,3 +214,93 @@ docker logs ocremote --tail 20              # frpc 状态
 - `ocremote` = 跨游戏通道（本文件）
 - `modem` = 游戏内局域网（`docs/REMOTE_PROTOCOL.md`）
 - `shared` = 两层共用的原语（`src/shared/shared/`）
+
+## 真 OpenComputers 虚拟机测试（2026-11-29）
+
+项目原有的 `ocvm`（C++）**没有真实网络**，所以 `remote.lua` ⇄ relay ⇄ SSH
+这条链一直只能用 Python 伪造游戏端。本机另有一套 Java 版 OC 虚拟机，它的
+internet 是真的，可以补上这一段。
+
+### 两套虚拟机的能力对比
+
+| | `~/oc-test/ocvm`（C++） | `~/oc-test/OpenComputersVM.jar`（Java） |
+|---|---|---|
+| internet | **假实现** | **真的 `java.net.HttpURLConnection` + `Socket`** |
+| 依据 | `drivers/internet_http.cpp` 287 行零 socket 调用；`components/internet.cpp:51` 返回 "tcp connections are unavailable" | `vm/computer/components/Internet.class` 字节码引用 HttpURLConnection/Socket/URLConnection |
+| modem / tunnel | 有 / 无 | 有 / 有 |
+| 驱动方式 | 命令行 + pty | JavaFX GUI |
+| 现有测试 | 9 个套件 | `tools/ocvm_java_test.py` |
+
+### 怎么跑
+
+```bash
+python3 tools/ocvm_java_test.py          # 9 项，约 2 分钟
+python3 tools/ocvm_java_test.py --keep   # 跑完不关 VM，方便手工看屏幕
+```
+
+前置：
+- `~/oc-test/OpenComputersVM_patched.jar`（patch 了 `Player.java` 让音频失败不致命）
+- 系统装的 JavaFX 11（`openjfx` 包）；脚本会自动在 `/tmp/jfx` 建只含 `-11`
+  的 module-path（`/usr/share/java` 里同时有 `javafx-media.jar` 和
+  `javafx-media-11.jar`，直接用会 "Two versions of module javafx.media found"）
+- 一个可用的 X display（本机 `:77` 有 Xvfb）；JavaFX 没有 headless 模式
+
+### 三个自动化要点（都是踩出来的）
+
+1. **开机不要点鼠标**。`vm.computer.Machine.boot()` 是 **public**，守卫只有
+   `if (started) return`，直接调即可。实测 `powerButton.fire()` **只改了
+   ToggleButton 的视觉状态，机器并不启动**（Temporary 目录仍空、日志里没有
+   `Loading EEPROM`）。
+2. **给窗口设标题**。所有窗口默认都叫 `AutoPower`，还混着
+   "New virtual machine" 面板；`AutoPower.java` 给每台机器设成
+   `OCVM-M<i>`，`xdotool search --name` 才能精确定位。
+3. **输出走硬盘文件，不要截屏**。`Machines/MachineN/HDD/` 就是宿主机目录，
+   机器把结果写进去、宿主机直接读，比 OCR 稳得多。完成判定用哨兵文件
+   （`... ; echo ok > /home/_x.done`），避免和上一条命令串。
+
+### 实测结果（9/9 PASS）
+
+```
+T1_boot_opensos      PASS
+T2_real_internet     PASS  BODY=HELLO-FROM-HOST
+T3_remote_ping       PASS  {"data":{"uptime":6,"os":"OpenOS 1.7.2"}}
+T4a_read             PASS  PROBE-CONTENT-123
+T4b_write            PASS  WRITTEN
+T4c_exec             PASS  EXEC-OK
+T4d_list             PASS
+T5_ssh_exec          PASS  SSH-TO-REAL-OC
+T6_ssh_sftp          PASS  names=21 got='PROBE-CONTENT-123'
+```
+
+T5/T6 是真 OpenSSH（`paramiko` 走标准 sftp 协议）打到真 OC 机器的，
+链路是：SSH 客户端 → `ssh_relay` → relay → `remote.lua` → OpenOS。
+
+### 版本差异（结论别直接套生产）
+
+| | 本 VM | 生产（GTNH 2.9.1） |
+|---|---|---|
+| Lua | **5.2**（LuaJ，"Lua+Eris 5.2"） | **5.3** |
+| OpenOS | **1.7.2** | **1.8.9** |
+| 内存 | 4 MB（`totalMemory: 4`） | 依配置 |
+
+我们的 Lua 源码**没有 5.3 专用语法**（`grep` 全库无 `//`、无位运算、
+无 `utf8.`/`math.type`/`table.move`），所以 `remote.lua` 能在这个 5.2 环境
+原样跑起来。**但这不等于真机验证通过**——OpenOS 1.7.2 与 1.8.9 的
+`internet`/`buffer`/`thread` 实现细节仍有差异，生产行为以真机为准。
+
+一个实测到的 API 事实：在这个栈里
+- `for chunk in handle do`（我们代码用的）**可用**
+- `handle:read(n)`（冒号调用）**报错** "bad self argument to 'read'"
+- `handle.read(n)`（点调用）可用
+
+### OCEmu 为什么没用
+
+`~/oc-test/OCEmu/` 的 internet 也是真的（LuaSocket 的 `socket`/`ssl.https`/
+`ltn12`），但它需要 LuaJIT FFI + `elsa` 运行时 + SDL2，本机没有 `elsa`，
+`boot.lua` 第一行就 `require("ffi")`。**当前不可运行。**
+
+### 副作用提醒
+
+点 GUI 上的 "New virtual machine" 会**真的新建一台机器并改写
+`Config6.json`**（实测 2 台变 3 台，并生成 `Machines/Machine2/`）。
+测试请用 `--only` 只开需要的机器，别点那个按钮。

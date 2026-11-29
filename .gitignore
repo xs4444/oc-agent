@@ -46,3 +46,6 @@ dist/
 
 # SSH 前端的主机密钥（首次运行自动生成，绝不入版本库）
 .ssh_host_key
+
+# Java VM 自动开机的编译产物（源码入库，class 依赖 jar 与 JDK 版本）
+tools/ocvm_java/classes/
