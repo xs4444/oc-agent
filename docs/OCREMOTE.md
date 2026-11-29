@@ -6,6 +6,66 @@
 >
 > 此前命名反了：`modem` 那层被叫成 `ocremote`，而真正的跨游戏通道没有名字。
 
+## SSH 前端（2026-11-29）
+
+参考 [turtleshell](https://github.com/gingershaped/turtleshell) 的分层：
+**SSH 不在游戏里跑，在中继上跑**。游戏侧只讲自己的协议，加密/密钥交换全部
+发生在中继（真 CPU）。我们复刻这个结构：
+
+```
+游戏内 remote.lua  --HTTP 长轮询-->  relay(Python)  --SSH-->  你的 SSH 客户端
+                                      端口 8765              端口 2222（新）
+```
+
+启动（同一个进程两个 listener）：
+
+```bash
+python3 tools/remote_server.py serve --token SECRET --ssh-port 2222
+ssh  -p 2222 oc@<host> "ls /home"
+sftp -P 2222 oc@<host>
+```
+
+或者单独起：`python3 tools/ssh_relay.py --base http://127.0.0.1:8765 --token SECRET --port 2222`
+
+默认口令 = relay 的 token（`--ssh-password` 可分设）；主机密钥首次自动生成到
+`.ssh_host_key`（不进 git）。
+
+### 能做什么
+
+| 能力 | 状态 |
+|---|---|
+| 标准 SSH 客户端接入（OpenSSH / PuTTY / Termius / curl） | 已验证 |
+| `ssh -p 2222 oc@host "命令"` | 已验证（真 openssh） |
+| **SFTP 文件传输**（`ls` / `get` / `put` / mkdir / rename / rm） | 已验证（真 openssh + curl） |
+| 交互式 shell | 不做（见下） |
+
+### 不能做什么（上游限制，不是本模块能修的）
+
+| 限制 | 依据 |
+|---|---|
+| **拿不到真实退出码**，只能 0/1 | 实测 `os.exit(3)` 经 `sh.getLastExitCode()` 返回 0 —— `io.popen` 与 `shell.execute` 文件重定向两条路都一样；`shell.execute` 自身返回值也是 `nil, nil`。OpenOS 1.8.9 |
+| **不流式** | ocremote 是请求-响应（`exec` 返回完整文本），只能跑完再一次性写出 |
+| **stderr 合并进 stdout** | agent 侧 `io.popen(cmd .. " 2>&1")` 已合并 |
+| **无交互式 shell / PTY** | 没有终端模型。请求 PTY 时接受但忽略，shell 通道给一段横幅说明后关闭 |
+| **不能用 scp** | `scp -t` 是跑在目标机上的协议程序，我们跑不了；文件传输请用 sftp |
+
+### 实现要点（踩过的四个坑）
+
+1. **`transport.accept()` 早于 exec/sftp 请求返回** —— 此时 `exec_cmd` 还是
+   None，据此判断"没请求"会直接关连接，客户端只看到
+   `Connection reset by peer`。必须 accept 后等请求事件。
+2. **`SFTPServer` 第二个位置参数是 `name` 不是 `server`** —— 直接
+   `SFTPServer(chan, backend)` 会静默失效。正确做法是
+   `transport.set_subsystem_handler("sftp", SFTPServer, sftp_si=<后端类>)`，
+   让 paramiko 默认的 `check_channel_subsystem_request` 去构造并 start。
+3. **拒绝 PTY 会让客户端在 shell 请求之前失败**（`Channel closed`），
+   用户看不到解释。改成接受 PTY 但忽略。
+4. **子系统接管 channel 后 `accept()` 会超时返回 None** —— 旧逻辑据此关闭
+   transport，把正在跑的 sftp 掐断（curl 报
+   `Could not open directory: Socket error: disconnected`）。进入子系统后
+   要改为等 transport 自己结束。
+
+
 ## 1. 连接方向（关键，容易搞反）
 
 **不是宿主连游戏，是游戏连宿主。**

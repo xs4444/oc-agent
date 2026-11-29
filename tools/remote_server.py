@@ -47,6 +47,7 @@ client 模式（一次性命令，需 serve 已在跑）:
 
 仅用 Python 标准库。
 """
+import os
 import argparse
 import json
 import re
@@ -380,10 +381,42 @@ def cmd_serve(args):
         "emoji=%s); Ctrl+C to stop" %
         (args.bind, args.port, args.hold, args.queue_max, args.lost_grace,
          "allowed" if args.allow_emoji else "rejected"))
+    # HTTP 服务必须在后台线程里先跑起来，否则下面 ssh_relay 的探活
+    # 会连上一个"已 listen 但没人 accept"的 socket，阻塞到超时。
+    http_thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    http_thread.start()
+
+    ssh_sock = None
+    if getattr(args, "ssh_port", 0):
+        # SSH 前端（2026-11-29，参考 turtleshell 的分层：SSH 在中继上跑，
+        # 不在游戏里）。同一进程两个 listener：
+        #   对游戏   -> 本服务器的 HTTP 长轮询
+        #   对用户   -> SSH（exec + sftp）
+        try:
+            import ssh_relay
+            ssh_sock, _ = ssh_relay.serve(
+                base="http://127.0.0.1:%d" % args.port,
+                token=args.token,
+                port=args.ssh_port,
+                password=args.ssh_password,
+                user=args.ssh_user,
+                host=args.ssh_bind,
+                host_key_path=args.ssh_host_key,
+            )
+        except Exception as e:
+            log("SSH 启动失败（HTTP 照常）: %s" % e)
     try:
-        httpd.serve_forever()
+        while http_thread.is_alive():
+            http_thread.join(1.0)
     except KeyboardInterrupt:
         pass
+    finally:
+        httpd.shutdown()
+        if ssh_sock is not None:
+            try:
+                ssh_sock.close()
+            except Exception:
+                pass
     log("stopped")
 
 
@@ -614,6 +647,19 @@ def main():
     ps.add_argument("--lost-grace", type=int, default=LOST_GRACE_DEFAULT,
                     help="lost 宽限秒数（命令 timeout 到期后再等这么久才判"
                          " lost；默认 %d）" % LOST_GRACE_DEFAULT)
+    ps.add_argument("--ssh-port", type=int, default=0,
+                    help="同时开 SSH 前端（0=不开）。之后可用标准 SSH 客户端："
+                         "ssh -p <port> oc@<host> \"命令\" / sftp -P <port> oc@<host>")
+    ps.add_argument("--ssh-bind", default="127.0.0.1",
+                    help="SSH 绑定地址（默认 127.0.0.1；要外网用 0.0.0.0，"
+                         "注意只有密码认证）")
+    ps.add_argument("--ssh-user", default="oc", help="SSH 用户名（默认 oc）")
+    ps.add_argument("--ssh-password", default=None,
+                    help="SSH 密码（默认 = relay token）")
+    ps.add_argument("--ssh-host-key", default=os.path.join(
+                        os.path.dirname(os.path.abspath(__file__)),
+                        os.pardir, ".ssh_host_key"),
+                    help="SSH 主机密钥路径（首次自动生成）")
     ps.set_defaults(func=cmd_serve)
 
     pc = sub.add_parser("client", help="一次性命令")
