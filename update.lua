@@ -18,6 +18,10 @@ local internet = require("internet")
 local REPO = "xs4444/oc-agent"
 local DATA_API = "https://data.jsdelivr.com/v1/packages/gh/" .. REPO
 local BASE = "https://cdn.jsdelivr.net/gh/" .. REPO
+-- Gitee 镜像（2026-12-04）。真机实测 jsDelivr 与 GitHub raw 均不可达
+-- （国内网络），只有 Gitee 通。所以 Gitee 排首位。
+local GITEE_REPO = "xs4444e/oc-agent"
+local GITEE_BASE = "https://gitee.com/" .. GITEE_REPO .. "/raw"
 
 -- 超时常量（v0.3.93 双源+超时）:
 -- OC internet.request 连接阶段无超时（v0.3.73 /debug 卡死教训: 连接
@@ -80,6 +84,17 @@ local function latest_tag()
   return nil
 end
 
+-- 从 Gitee 的 files.json 提取构建版本（"version": "2026-12-04T0642"）。
+-- Gitee 没有 jsDelivr 那种 data API，但 files.json 里的 version 字段
+-- 就是构建时间戳，足够判断"有没有新版"。
+local function gitee_version()
+  local body = fetch_timeout(GITEE_BASE .. "/master/files.json")
+  if not body then return nil end
+  local ver = body:match('"version"%s*:%s*"([^"]+)"')
+  if ver and ver ~= "" then return ver end
+  return nil
+end
+
 -- 从 GitHub tags API 提取最新 tag（实时权威源；jsDelivr data API 索引
 -- 滞后是已知问题——v0.3.19~29 连续多版 watch 未检出，必须双源检测）
 local function github_tag()
@@ -97,13 +112,14 @@ local function parallel_latest_tags()
   local ok_th, thread = pcall(require, "thread")
   if not ok_th or not thread or not thread.create or not thread.waitForAll then
     -- 串行回退（各源内部已有超时）
-    return latest_tag(), github_tag()
+    return latest_tag(), github_tag(), gitee_version()
   end
-  local r1, r2 = {}, {}
+  local r1, r2, r3 = {}, {}, {}
   local t1 = thread.create(function() r1.v = latest_tag() end)
   local t2 = thread.create(function() r2.v = github_tag() end)
-  local ok_w, werr = pcall(thread.waitForAll, {t1, t2}, FETCH_TIMEOUT)
-  return r1.v, r2.v
+  local t3 = thread.create(function() r3.v = gitee_version() end)
+  local ok_w, werr = pcall(thread.waitForAll, {t1, t2, t3}, FETCH_TIMEOUT)
+  return r1.v, r2.v, r3.v
 end
 
 -- tag 归一化比较（v0.3.93）: jsDelivr 返回 "0.3.66"（无 v 前缀），
@@ -215,9 +231,10 @@ local function self_update()
   if not script_path then
     return false  -- 无法定位自身（罕见），跳过自举
   end
-  -- 双源下载 @master（GitHub raw 优先 = 实时最新; jsDelivr 回退）
+  -- 三源下载 @master（Gitee 优先 = 国内唯一可达；GitHub raw / jsDelivr 回退）
   local body
   for _, base in ipairs({
+    GITEE_BASE .. "/master",
     "https://raw.githubusercontent.com/" .. REPO .. "/master",
     BASE .. "@master",
   }) do
@@ -267,18 +284,27 @@ if ref_arg and ref_arg ~= "" then
   ref = ref_arg
   print("  手动指定: " .. ref)
 else
-  -- 双源并行（v0.3.93）: jsDelivr 滞后 + GitHub 可达时取 GitHub 新值
-  local tag_js, tag_gh = parallel_latest_tags()
+  -- 三源并行（v0.3.127）: Gitee 是国内唯一可达源，排首位；
+  -- jsDelivr 滞后、GitHub 常被墙，都作回退。
+  local tag_js, tag_gh, tag_gitee = parallel_latest_tags()
+  print("  Gitee 源: " .. tostring(tag_gitee or "?"))
   print("  jsDelivr 源: " .. tostring(tag_js or "?"))
   print("  GitHub 源: " .. tostring(tag_gh or "?"))
-  local tag = newer_tag(tag_js, tag_gh)
+  -- Gitee 返回的是构建时间戳（2026-12-04T0642），不是 tag 号。
+  -- 有它就直接用 master（时间戳只用于判断"有没有新版"，不能当 ref）。
+  local tag
+  if tag_gitee then
+    tag = "master"
+  else
+    tag = newer_tag(tag_js, tag_gh)
+  end
   if not tag then
-    print("  ⚠️  无法自动获取最新版本（两源均超时/不可达，各 15s）。")
-    print("  用法: lua update.lua <ref>   例如: lua update.lua v0.3.70")
+    print("  无法自动获取最新版本（三源均超时/不可达，各 15s）。")
+    print("  用法: lua update.lua <ref>   例如: lua update.lua master")
     return
   end
-  -- 两源都通且不一致时提示（信息性）
-  if tag_js and tag_gh and norm_tag(tag_js) ~= norm_tag(tag_gh) then
+  if tag ~= "master" and tag_js and tag_gh
+     and norm_tag(tag_js) ~= norm_tag(tag_gh) then
     print("  双源不一致，取较新: " .. tostring(tag))
   end
   ref = tag
@@ -287,7 +313,11 @@ print("  ref: " .. ref)
 
 local latest
 do
-  local manifest_body = fetch_timeout(BASE .. "@" .. ref .. "/files.json")
+  -- Gitee 优先（国内可达），jsDelivr 回退
+  local manifest_body = fetch_timeout(GITEE_BASE .. "/" .. ref .. "/files.json")
+  if not manifest_body then
+    manifest_body = fetch_timeout(BASE .. "@" .. ref .. "/files.json")
+  end
   if manifest_body then
     latest = manifest_body:match('"version"%s*:%s*"([^"]+)"') or "?"
   end
@@ -326,6 +356,7 @@ print("下载最新安装器...")
 -- 不会卡住。
 local code, code_err
 for _, base in ipairs({
+  GITEE_BASE .. "/" .. ref,
   BASE .. "@" .. ref,
   "https://raw.githubusercontent.com/" .. REPO .. "/" .. ref,
 }) do
