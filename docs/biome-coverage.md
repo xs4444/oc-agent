@@ -1,6 +1,6 @@
 # BeeMasterXXL 群系配置与突变覆盖分析
 
-> 结论来源：lua5.3 直接加载 `vendor/BeeMasterXXL/{biomes,mutations,environment,config}.lua` 计算；
+> 结论来源：lua5.3 直接加载 `repos/BeeMasterXXL/{biomes,mutations,environment,config}.lua` 计算；
 > 行为断言均标注 `file:line`。分析脚本留在 /tmp/biome_analysis/（opt4.lua / mincover.lua / final.lua）。
 > 数据规模：`mutations.lua` = **428 个蜂种键、457 条备选条目**。
 

@@ -1,6 +1,6 @@
 -- BeeMasterXXL 16+4 布局摆放（自定义，不使用金刚杵）
 --
--- 坐标依据 vendor/BeeMasterXXL/apiary.lua:37-38：
+-- 坐标依据 repos/BeeMasterXXL/apiary.lua:37-38：
 --   蜂箱位 apiaryLocationList     16 个（下标 = config.apiary 下标）
 --   WA 位   worldAcceleratorLocationList 4 个，恰好是 4 个菱形蜂箱群的正中心
 -- 1 号位 (1,1) 按用户要求**故意留空**，用作坐标系原点标记。

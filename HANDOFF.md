@@ -53,7 +53,7 @@ cancel、auth。设计文档：`docs/REMOTE_PROTOCOL.md`（§8 有 32 条实证�
 - 工具：`tools/remote_server.py`（游戏机通道）、`tools/oc_deploy.py`
   （推游戏机，**会丢 CR**）、`tools/talk_agent.py`（**与 agent 对话**）、
   `tools/pull_session_hex.py`。
-- **新部署源**：`vendor/BeeMasterXXL/`（20 文件 + `VENDOR.md`）。
+- **新部署源**：`repos/BeeMasterXXL/`（18 文件 + `VENDOR.md`）。
   ⚠️ 放 `vendor/` 而**不是** `repos/` —— 后者被 `.gitignore`（参考源码专用），
   而按 AGENTS.md「推真机的文件必须同时提交」，部署源必须在版本控制内。
 - 本轮提交：`d0122ef`(self_dir) `21f88fe`(换盘快照) `5428f3e`(talk_agent)
@@ -74,7 +74,7 @@ cancel、auth。设计文档：`docs/REMOTE_PROTOCOL.md`（§8 有 32 条实证�
 | `tools/oc_deploy.py` | **推游戏机文件**（分块→校验→原子替换）。**★ 会丢 CR，勿用于 CRLF 文件**（见 §9.3） |
 | `tools/talk_agent.py` | **与运行中的游戏机 agent 对话**（注入消息 + 读回）：`status`/`screen`/`tail`/`say`（见 §9.4） |
 | `tools/pull_session_hex.py` | 大文件/会话拉取（hex 摆渡） |
-| `vendor/BeeMasterXXL/` | **BeeMasterXXL 部署源**（20 文件 + `VENDOR.md`）。放 `vendor/` 因 `repos/` 被 gitignore |
+| `repos/BeeMasterXXL/` | **BeeMasterXXL 部署源**（18 文件 + `VENDOR.md`）。放 `repos/`（被 gitignore）——它是独立项目，不进本仓库 |
 | `.oc-remote-token` | 远控 token |
 | `repos/opencomputers/` | OC 源码（设计取证用）。**gitignore**，只作参考 |
 
@@ -420,7 +420,7 @@ registry 修复 : 陈旧句柄(dead coroutine) + 心跳改旧 600s → v6=starte
 - `strategy.lua`：`mutate` 里 `p1`/`p2` **未定义** → 第一代未突变成功即误判"基因丢失"
 
 **部署结果**：18 文件（15 根 + `lib/{inflate-bwo,nbt,zzlib}`）**逐字节校验 18/18 精确吻合**，
-15 模块依赖链全部 `require` 通过。源已入库 `vendor/BeeMasterXXL/`（20 文件 + `VENDOR.md`）。
+15 模块依赖链全部 `require` 通过。源在 `repos/BeeMasterXXL/`（18 文件 + `VENDOR.md`，被 gitignore）。
 **放 `vendor/` 而非 `repos/`：`repos/` 被 `.gitignore`（参考源码专用），而按 AGENTS.md
 「推真机的文件必须同时提交」，部署源必须在版本控制内。**
 
