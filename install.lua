@@ -31,8 +31,13 @@ local DEST_DIR = select(1, ...)
 local REF = select(2, ...)
 if not REF or REF == "" then REF = "master" end
 
--- jsDelivr 排首位（国内可达性好），GitHub raw 作为 fallback
+-- 源顺序（2026-12-04 真机实测调整）:
+--   Gitee 排首位 —— 用户真机实测 jsDelivr 和 GitHub raw 都不通，
+--   只有 Gitee / 阿里云 / 百度可达。Gitee raw 会 302 跳到
+--   raw.giteeusercontent.com，OC 的 HttpURLConnection 默认跟随重定向。
+--   jsDelivr / GitHub raw 保留作 fallback（海外环境或代理可用时）。
 local SOURCES = {
+  "https://gitee.com/xs4444e/oc-agent/raw/" .. REF,
   "https://cdn.jsdelivr.net/gh/xs4444/oc-agent@" .. REF,
   "https://raw.githubusercontent.com/xs4444/oc-agent/" .. REF,
 }
