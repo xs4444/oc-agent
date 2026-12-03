@@ -23,13 +23,18 @@ turtleshell（CC 的同类项目）的结构是：
   - `ssh -p 2222 oc@host "命令"` 脚本化
   - **SFTP 文件传输**（`sftp` 客户端、WinSCP、VS Code Remote 都能用）
   - 本地/远程端口转发（不走游戏，纯 SSH 隧道能力）
+  - **分离的 stdout / stderr**（v0.3.126，走 SSH extended data 流）
+  - **真实退出码**（v0.3.126，真程序如 `cat`/`ls` 准确）
 
 不能（限制来自上游 OpenOS 和 ocremote，不是本文件能修的）：
-  - **正确退出码**：实测 `os.exit(3)` 经 `sh.getLastExitCode()` 拿到 0
-    （popen 和 `shell.execute` 文件重定向两条路都是），故只能给 0/1
+  - **经 `bin/lua.lua` 的命令退出码恒 0**：该包装器 `pcall(script)` 后
+    只 `os.exit(false)`，`{reason="terminated", code=7}` 的 `code` 字段
+    被丢掉。这是 `bin/lua.lua` 的实现问题，**不是**框架限制——`cat`/
+    `ls` 等真程序退出码准确（源码：lib/core/full_filesystem.lua:349-351
+    的 `os.exit` + lib/process.lua:67-71 的 xpcall 还原）。
   - **流式输出**：ocremote 是请求-响应（`exec` 返回完整文本），
-    SSH channel 只能"跑完再一次性写出"
-  - **分离 stderr**：agent 侧 `io.popen(cmd .. " 2>&1")` 已合并
+    SSH channel 只能"跑完再一次性写出"。agent 侧 `shared.exec` 已有
+    增量接口（`sink:poll()`），但 relay 的 `/result` 是整包回传。
   - **交互式 shell / PTY**：ocremote 没有终端模型
   - **真正的 scp**（`scp` 走 exec 跑 `scp -t` 协议，我们跑不了）；
     文件传输请用 **sftp**（本文件实现了完整的 sftp 子系统）
@@ -101,25 +106,31 @@ class Ops:
 
     def call(self, op, args, timeout=OP_TIMEOUT):
         """返回 (ok, text)。ok=False 时 text 是错误信息。"""
+        ok, text, _rec = self.call_full(op, args, timeout)
+        return ok, text
+
+    def call_full(self, op, args, timeout=OP_TIMEOUT):
+        """返回 (ok, text, rec)。rec 是 /result 的完整记录（含 v0.3.126
+        的 exec 结构化字段 native/stdout/stderr/code/code_trusted）。"""
         try:
             r = http_json("%s/cmd?token=%s"
                           % (self.base, _q(self.token)),
                           {"op": op, "args": args})
         except Exception as e:
-            return False, "relay 不可达: %s" % e
+            return False, "relay 不可达: %s" % e, None
         rid = r.get("id")
         if not rid:
-            return False, r.get("error") or "relay 未返回 id"
+            return False, r.get("error") or "relay 未返回 id", None
         if args.get("timeout"):
             timeout = max(int(args["timeout"]), 5)
         deadline = time.time() + timeout + 30  # relay 侧还有 lost_grace
         rec = wait_result(self.base, _q(self.token), rid, deadline)
         if not rec:
-            return False, "等待结果超时（%ds）" % timeout
+            return False, "等待结果超时（%ds）" % timeout, None
         if rec.get("lost"):
-            return False, "命令结果丢失（agent 掉线/崩溃/重启）"
+            return False, "命令结果丢失（agent 掉线/崩溃/重启）", None
         text = fetch_all(self.base, _q(self.token), rec, deadline)
-        return bool(rec.get("ok", True)), text
+        return bool(rec.get("ok", True)), text, rec
 
     # 常用 op 的薄封装
 
@@ -129,6 +140,11 @@ class Ops:
     def exec(self, command, timeout=EXEC_TIMEOUT):
         return self.call("exec", {"command": command, "timeout": timeout},
                          timeout)
+
+    def exec_full(self, command, timeout=EXEC_TIMEOUT):
+        """返回 (ok, text, rec)。rec 含分离流与真实退出码（v0.3.126）。"""
+        return self.call_full("exec", {"command": command, "timeout": timeout},
+                              timeout)
 
     def read(self, path, offset=0, limit=0):
         args = {"path": path}
@@ -428,11 +444,15 @@ oc-agent SSH relay (paramiko) — 已连接。
   ssh -p {port} {user}@<host> "命令"    执行一条命令（OpenOS shell）
   sftp -P {port} {user}@<host>          文件传输（完整支持）
 
-不支持（上游限制）:
+v0.3.126 起:
+  - 分离的 stdout / stderr（走 SSH 的 extended data 流）
+  - 真实退出码（真程序如 cat/ls 准确；经 bin/lua.lua 的命令恒 0，
+    因为该包装器 pcall 后只 os.exit(false)，丢掉了 code 字段）
+
+仍不支持（上游限制）:
   - 交互式 shell / PTY（ocremote 没有终端模型）
-  - 正确的退出码（OpenOS 实测拿不到，只能给 0/1）
-  - 流式输出（请求-响应模型，跑完才一次性返回）
-  - 分离的 stderr（agent 侧已 2>&1 合并）
+  - 流式输出（请求-响应模型，跑完才一次性返回；agent 侧已有增量
+    接口，但 relay 的 /result 是整包回传）
   - scp（走 exec 跑 scp -t 协议）；请用 sftp
 """
 
@@ -504,17 +524,56 @@ class RelaySSH(paramiko.ServerInterface):
 
 
 def _serve_exec(chan, ops, command):
-    """执行一条命令，把输出写回 channel。"""
+    """执行一条命令，把 stdout/stderr 写回**分离的** channel 流。
+
+    v0.3.126: 从"合并流 + 固定 0/1"改为"分离流 + 真实退出码"。
+    数据来源是 agent 侧 shared.exec 的结构化回传（report 的
+    stdout/stderr/code 字段，经 remote_server 的 /result 透传）。
+
+    兼容性：agent 侧若走 io.popen 回退（native=false），stdout 里已含
+    合并后的 stderr、stderr 为空、code 为 None —— 此时退回旧行为
+    （全部写 stdout，退出码 0/1），不会比旧版更差。
+    """
     tag = command if len(command) <= 80 else command[:77] + "..."
     log("exec: %s" % tag)
-    ok, text = ops.exec(command)
-    if text:
+    ok, text, rec = ops.exec_full(command)
+    rec = rec or {}
+
+    # 分离流：优先用结构化字段；缺失时退回合并文本（旧 agent / 回退路径）
+    stdout = rec.get("stdout")
+    stderr = rec.get("stderr")
+    if stdout is None:
+        # 结构化字段缺失（旧 agent / 回退路径 / 体积超限被省略）
+        stdout = text or ""
+        stderr = ""
+    else:
+        stdout = stdout or ""
+        stderr = stderr or ""
+
+    # 非原生路径（io.popen 回退）时 stderr 已混在 stdout 里，别重复写
+    if not rec.get("native"):
+        stderr = ""
+
+    if stdout:
         try:
-            chan.sendall(text.encode("utf-8", "surrogateescape"))
+            chan.sendall(stdout.encode("utf-8", "surrogateescape"))
         except Exception as e:
-            log("写 channel 失败: %s" % e)
-    # 退出码：OpenOS 实测拿不到真实码（os.exit(3) → 0），只能 0/1
-    chan.send_exit_status(0 if ok else 1)
+            log("写 stdout 失败: %s" % e)
+    if stderr:
+        try:
+            # paramiko 的 Channel 有独立的 stderr 流（extended data
+            # type 1），OpenSSH 客户端会把它渲染成独立的 stderr。
+            chan.sendall_stderr(stderr.encode("utf-8", "surrogateescape"))
+        except Exception as e:
+            log("写 stderr 失败: %s" % e)
+
+    # 退出码：真实值（v0.3.126）。code 缺失（回退路径/旧 agent）时退回 0/1。
+    code = rec.get("code")
+    if not isinstance(code, int):
+        code = 0 if ok else 1
+    # 注意：code_trusted=false 表示命令经 bin/lua.lua，该包装器吞掉退出码
+    # （恒 0）——这是 bin/lua.lua 的实现问题，不是本通道的限制。
+    chan.send_exit_status(code)
     chan.close()
 
 

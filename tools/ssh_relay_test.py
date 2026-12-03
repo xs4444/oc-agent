@@ -23,7 +23,8 @@ socket 调用**（`grep socket|connect|SOCK_` 零匹配），`internet.connect` 
 
   T1  SSH 认证（错误密码被拒）
   T2  exec channel 返回命令输出
-  T3  exec 失败时退出码为 1
+  T3  exec 失败时退出码为真实值（7）
+  T3b stdout / stderr 走分离的 channel 流
   T4  sftp list_folder
   T5  sftp 下载文件（read op）
   T6  sftp 上传文件（write op）
@@ -105,14 +106,21 @@ class MockAgent(threading.Thread):
                 continue
             rid, op, args = cmd.get("id"), cmd.get("op"), cmd.get("args") or {}
             ok, result = True, ""
+            extra = {}
             try:
-                ok, result = self.handle(op, args)
+                got = self.handle(op, args)
+                if len(got) == 3:
+                    ok, result, extra = got
+                else:
+                    ok, result = got
             except Exception:
                 ok, result = False, traceback.format_exc()
+            payload = {"ok": ok, "result": result}
+            payload.update(extra or {})
             try:
                 remote_server.http_json(
                     "%s/report?token=%s&id=%s" % (self.base, self.token, rid),
-                    {"ok": ok, "result": result}, timeout=5)
+                    payload, timeout=5)
             except Exception:
                 pass
             self.done += 1
@@ -127,7 +135,20 @@ class MockAgent(threading.Thread):
             env = dict(os.environ)
             p = subprocess.run(["sh", "-c", cmd.replace("/home", self.root + "/home")],
                                capture_output=True, text=True, timeout=30, env=env)
-            return p.returncode == 0, p.stdout + p.stderr
+            # v0.3.126: 模拟 agent 侧 shared.exec 的结构化回传——
+            # 分离流 + 真实退出码。ssh_relay 据此走 sendall_stderr 与
+            # send_exit_status(真实码)。
+            merged = p.stdout + p.stderr
+            extra = {
+                "native": True,
+                "stdout": p.stdout,
+                "stderr": p.stderr,
+                "code": p.returncode,
+                "code_trusted": True,
+                "timed_out": False,
+                "streamed": False,
+            }
+            return p.returncode == 0, merged, extra
         if op == "read":
             fp = self._p(args["path"])
             if not os.path.exists(fp):
@@ -278,16 +299,31 @@ def main():
     except Exception as e:
         chk("T2_exec_output", False, repr(e)[:80])
 
-    # T3 exec 失败 → 退出码 1
+    # T3 exec 失败 → **真实**退出码 7（v0.3.126 起不再是 0/1 上限）
     try:
         c = connect()
         _in, out, _err = c.exec_command("exit 7", timeout=30)
         out.read()
         rc = out.channel.recv_exit_status()
-        chk("T3_exec_exit_status", rc in (0, 1), "rc=%d (0/1 是已知上限)" % rc)
+        chk("T3_exec_exit_status", rc == 7, "rc=%d (期望真实退出码 7)" % rc)
         c.close()
     except Exception as e:
         chk("T3_exec_exit_status", False, repr(e)[:80])
+
+    # T3b 分离流：stdout 与 stderr 走不同 channel 流
+    try:
+        c = connect()
+        _in, out, err = c.exec_command(
+            "echo TO-STDOUT; echo TO-STDERR 1>&2", timeout=30)
+        so = out.read().decode("utf-8", "replace")
+        se = err.read().decode("utf-8", "replace")
+        chk("T3b_separated_streams",
+            "TO-STDOUT" in so and "TO-STDERR" not in so
+            and "TO-STDERR" in se,
+            "stdout=%r stderr=%r" % (so.strip()[:40], se.strip()[:40]))
+        c.close()
+    except Exception as e:
+        chk("T3b_separated_streams", False, repr(e)[:80])
 
     # T4-T8 sftp
     try:

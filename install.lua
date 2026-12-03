@@ -381,6 +381,9 @@ if manifest then
   local mk_ok, mk_err = pcall(function()
     fs.makeDirectory(AGENT_DIR)
     fs.makeDirectory(AGENT_DIR .. "/tools")
+    -- shared 模块（agent.patch 依赖 shared.clock）。缺这个目录时
+    -- write_file 会失败，整个 agent 加载不了。
+    fs.makeDirectory(AGENT_DIR .. "/shared")
   end)
   if not mk_ok then
     print("无法创建安装目录 " .. AGENT_DIR .. ": " .. tostring(mk_err))

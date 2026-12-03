@@ -43,6 +43,9 @@ local MODULES = {
 -- src/shared/shared/clock.lua，agent 与 modem 都 require 它。
 local SHARED_MODULES = {
   "shared.clock",
+  -- v0.3.126: 原生命令执行（分离 stdout/stderr + 真实退出码 + 增量流）。
+  -- agent.tools.shell 用它替代 io.popen 合并流。
+  "shared.exec",
 }
 
 -- Tool plugin modules (same canonical order as agent.tools BUILTIN).

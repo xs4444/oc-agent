@@ -66,7 +66,7 @@ def classify(module_name):
     if module_name.startswith(SHARED_PREFIX):
         # 区分 shared 模块和 ocremote 的其它模块
         rest = module_name[len(SHARED_PREFIX):]
-        if rest in ("wire", "clock", "files", "transport"):
+        if rest in ("wire", "clock", "files", "transport", "libs", "exec"):
             return "shared"
         return "modem"
     return None

@@ -37,17 +37,56 @@ sftp -P 2222 oc@<host>
 | 标准 SSH 客户端接入（OpenSSH / PuTTY / Termius / curl） | 已验证 |
 | `ssh -p 2222 oc@host "命令"` | 已验证（真 openssh） |
 | **SFTP 文件传输**（`ls` / `get` / `put` / mkdir / rename / rm） | 已验证（真 openssh + curl） |
+| **分离的 stdout / stderr** | v0.3.126（走 SSH extended data 流） |
+| **真实退出码** | v0.3.126（真程序准确，见下方坑） |
 | 交互式 shell | 不做（见下） |
 
 ### 不能做什么（上游限制，不是本模块能修的）
 
 | 限制 | 依据 |
 |---|---|
-| **拿不到真实退出码**，只能 0/1 | 实测 `os.exit(3)` 经 `sh.getLastExitCode()` 返回 0 —— `io.popen` 与 `shell.execute` 文件重定向两条路都一样；`shell.execute` 自身返回值也是 `nil, nil`。OpenOS 1.8.9 |
-| **不流式** | ocremote 是请求-响应（`exec` 返回完整文本），只能跑完再一次性写出 |
-| **stderr 合并进 stdout** | agent 侧 `io.popen(cmd .. " 2>&1")` 已合并 |
+| **经 `bin/lua.lua` 的命令退出码恒 0** | 该包装器 `pcall(script)` 后只 `os.exit(false)`，`{reason="terminated", code=7}` 的 `code` 字段被丢掉。**这是 `bin/lua.lua` 的实现问题，不是框架限制**——`cat`/`ls` 等真程序退出码准确（源码：`lib/core/full_filesystem.lua:349-351` 的 `os.exit` + `lib/process.lua:67-71` 的 xpcall 还原）。agent 侧用 `code_trusted=false` 标注 |
+| **不流式** | ocremote 是请求-响应（`exec` 返回完整文本），只能跑完再一次性写出。agent 侧 `shared.exec` 已有增量接口（`sink:poll()`），但 relay 的 `/result` 是整包回传 |
 | **无交互式 shell / PTY** | 没有终端模型。请求 PTY 时接受但忽略，shell 通道给一段横幅说明后关闭 |
 | **不能用 scp** | `scp -t` 是跑在目标机上的协议程序，我们跑不了；文件传输请用 sftp |
+
+### 退出码与分离流（v0.3.126 变更记录）
+
+**旧结论是错的**。此前文档写"拿不到真实退出码，只能 0/1"，实测依据是
+`os.exit(3)` 经 `sh.getLastExitCode()` 返回 0。真实原因是**旧执行路径
+`io.popen` 丢掉了退出码**，不是 OpenOS 拿不到：
+
+- `lib/pipe.lua:179-224` 的 `pipe.popen` 只接线 io 并返回一个 buffer，
+  **丢弃**子进程协程的返回值；`handle:close()` 也不返回退出码。
+- `lib/core/full_shell.lua:8-15` 的 `shell.execute` 本身是
+  `process.load(sh, nil, nil, command)` + `process.internal.continue(proc, env, command)`，
+  并且**返回**协程的返回值。
+- `lib/core/full_filesystem.lua:349-351` 的 `os.exit(code)` 是
+  `error({reason="terminated", code=code}, 0)`；`lib/process.lua:67-71`
+  的 xpcall 处理器把它还原成 `msg.code or 0` —— 所以协程返回值就是真实退出码。
+
+新路径 `src/shared/shared/exec.lua` 自己 `process.load` 拿子进程协程、
+替换 `data.io[1]`/`[2]` 为 sink 表、自己跑 `process.internal.continue`
+的等价循环，因此同时拿到**分离流**与**真实退出码**。
+
+实测（真机 OpenOS 1.8.9）：
+
+| 命令 | 退出码 | stdout | stderr |
+|---|---|---|---|
+| `cat /definitely_not_here` | 1 | （空） | `cat: /definitely_not_here: file not found` |
+| `lua /tmp/_pf.lua`（脚本写 OUT/ERR 后 `return 7`） | 0（不可信） | `OUT` | `ERR` |
+| `ls /nonexistent` | 2 | （空） | `ls: ...` |
+
+**并发隔离**：`lib/process.lua:106-108` 给每个子进程 `io.dup(fd)` 复制
+父进程的 io 表，所以替换子进程的 `data.io` 不影响父进程或其它并发命令，
+不需要任何锁。
+
+**流式**：sink 的 `write` **绝不能 yield**（它在子进程协程里被 `print`/
+`io.write` 同步调用，yield 会被 `process.internal.continue` 当成"子进程
+请求事件"转发，语义错乱），所以只做内存追加。增量接口是 pull 语义的
+`sink:poll()`，调用方在子进程让出点之间拉取。协作式调度下子进程不让出时
+父进程拿不到增量（`for i=1,1e6 do print(i) end` 全程无 yield），环形缓冲
+上限（默认每流 128KB）就是为此存在的内存保险，超限丢最旧并记 `dropped`。
 
 ### 实现要点（踩过的四个坑）
 
@@ -116,12 +155,25 @@ sftp -P 2222 oc@<host>
 | `/cmd?token=T` | POST | 宿主入队命令 `{"op":...,"args":{...}}` |
 | `/result?token=T&id=I` | GET | 宿主查询结果 |
 
+**`/report` 的可选字段**（v0.3.126 新增，旧客户端忽略即可）：
+
+| 字段 | 来源 | 含义 |
+|---|---|---|
+| `stdout` / `stderr` | `shared.exec` | 分离的两路输出（未分页，受每流 128KB 环形缓冲约束） |
+| `code` | `shared.exec` | 真实退出码（整数） |
+| `code_trusted` | `shared.exec` | `false` = 命令经 `bin/lua.lua`，退出码恒 0 不可信 |
+| `native` | `shared.exec` | `false` = 走了 `io.popen` 回退（stderr 已合并、无退出码） |
+| `timed_out` / `streamed` | `shared.exec` | 超时标记 / 是否用了增量 tap |
+
+**注意**：这些字段只在 `result` 未触发分页（≤64KB）时附带——分页只作用于
+合并后的 `result` 字符串，避免双份大字段撑爆 poll 响应。
+
 **op 列表**（8 个，`ALLOWED_OPS`）：
 
 | op | 作用 | 备注 |
 |---|---|---|
 | `ping` | 探活 | 返回 uptime/free_mem/total_mem/os |
-| `exec` | 跑 shell 命令 | **子进程**（`io.popen`），与 agent 无关 |
+| `exec` | 跑 shell 命令 | **子进程**（`process.load` 原生路径），分离流 + 真实退出码 |
 | `read` | 读文件 | 支持 offset/limit |
 | `write` | 写文件 | |
 | `list` | 列目录 | 纯 Lua `filesystem.list`，不走 shell |
@@ -133,10 +185,12 @@ sftp -P 2222 oc@<host>
 
 | | `exec` | `lua` |
 |---|---|---|
-| 执行位置 | **子进程**（`io.popen`） | **与 agent 同一个 Lua VM** |
+| 执行位置 | **子进程**（`process.load` 起独立协程） | **与 agent 同一个 Lua VM** |
 | 能看到 agent 内部吗 | | `package.loaded["agent.tui"]` 可达 |
 | 能操作 TUI 吗 | | `tui.setInputBuffer()` + `event.push("key_down")` |
 | 能调 agent 工具吗 | | `require("agent.tools")` |
+| 分离 stdout/stderr | 是（v0.3.126） | 否（`print` 进 TUI） |
+| 真实退出码 | 是（`bin/lua.lua` 例外） | 否（`return` 值即结果） |
 
 **`lua` 是"控制 agent 本身"的唯一途径** —— 养蜂调试走的就是它。
 

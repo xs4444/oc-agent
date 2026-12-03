@@ -21,12 +21,16 @@ local EXECUTE_LUA_GUARD =
 
 local M = {}
 
--- 返回 (text, is_err)：
+-- 返回 (text, is_err, meta)：
 --   text   — 工具结果字符串（成功输出或错误信息，chat 路径消费这个）
 --   is_err — 结构化错误标志：本层判定的错误（参数解析失败 / execute_lua
 --            护栏 / Unknown tool / 工具 pcall 崩溃）= true；工具层自带的
 --            标志（file/shell 模块返回）透传；工具未提供（插件等）= nil，
 --            调用方可回退字符串前缀判定。
+--   meta   — v0.3.126 新增：工具的结构化附加字段（目前只有
+--            shell_execute 提供 {native, stdout, stderr, code,
+--            code_trusted, timed_out, streamed}）。chat 路径忽略它；
+--            agent.remote 的 exec op 用它回传分离流与真实退出码。
 function M.run(name, args_str, deps)
   deps = deps or {}
   local json = deps.json
@@ -68,11 +72,11 @@ function M.run(name, args_str, deps)
     return "Unknown tool: " .. tostring(name), true
   end
 
-  local ok_run, result, tool_err = pcall(exec, name, args, deps)
+  local ok_run, result, tool_err, tool_meta = pcall(exec, name, args, deps)
   if not ok_run then
     return "Error: " .. tostring(result), true
   end
-  return result, tool_err
+  return result, tool_err, tool_meta
 end
 
 return M

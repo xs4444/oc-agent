@@ -43,28 +43,31 @@ def http_json(url, body=None, timeout=20):
 
 
 def one_cmd(base, tok, op, args, wait=WAIT):
-    """发一条命令等结果。返回 (ok, result, err_note)。
-    err_note 非 None = 传输层/服务器层错误（非 agent 执行结果）。"""
+    """发一条命令等结果。返回 (ok, result, err_note, rec)。
+    err_note 非 None = 传输层/服务器层错误（非 agent 执行结果）。
+    rec = /result 的完整记录（v0.3.126 起含 exec 的 stdout/stderr/code）。"""
     try:
         r = http_json("%s/cmd?token=%s" % (base, tok), {"op": op, "args": args})
     except urllib.error.HTTPError as e:
-        return None, None, "server HTTP %d: %s" % (e.code, e.read()[:200])
+        return None, None, "server HTTP %d: %s" % (e.code, e.read()[:200]), None
     except Exception as e:
-        return None, None, "send failed: %s" % e
+        return None, None, "send failed: %s" % e, None
     rid = r.get("id")
     deadline = time.time() + wait
     while time.time() < deadline:
         try:
             r = http_json("%s/result?token=%s&id=%s&wait=10" % (base, tok, rid))
         except Exception as e:
-            return None, None, "result query failed: %s" % e
+            return None, None, "result query failed: %s" % e, None
         if r.get("ready"):
-            return r.get("ok"), r.get("result", ""), None
-    return None, None, "timeout after %ds" % wait
+            return r.get("ok"), r.get("result", ""), None, r
+    return None, None, "timeout after %ds" % wait, None
 
 
 # (name, op, args, expect)
 # expect: ("ok", regex) | ("err", regex) | ("any",) | ("observe",)
+#       | ("code", int)            — v0.3.126 真实退出码
+#       | ("streams", (out, err))  — v0.3.126 分离流
 CASES = [
     # ── exec: JSON 三层往返（client json → server json → agent json）──
     ("exec_quotes", "exec",
@@ -90,12 +93,28 @@ CASES = [
      # 拍平成空格（"l1 echo l2" 一条命令，静默错）；现提前拒收并提示
      # &&/; 串联（r6 前本用例锁的是拍平行为）。
      ("http400", "single line")),
+    # v0.3.126: 退出码已可拿到（shared.exec 原生路径）。`false` 在 OpenOS
+    # 里不存在（bin/ 无 false.lua），故用 cat 缺文件——真程序退出码 1。
+    # 注意 ok 语义**不变**（非 0 退出仍是 ok=true，与旧行为一致）——
+    # 退出码走独立的 code 字段，由下面 exec_exit_code 用例断言。
     ("exec_nonzero_exit", "exec",
-     {"command": "false"},
-     ("observe",)),  # 预期 (no output)——exit code 是否丢失待确认
+     {"command": "cat /definitely_not_here"},
+     ("ok", "file not found")),
+    # v0.3.126 新增能力：真实退出码 + 分离流
+    ("exec_exit_code", "exec",
+     {"command": "cat /definitely_not_here"},
+     ("code", 1)),
+    ("exec_exit_code_ls", "exec",
+     {"command": "ls /nonexistent"},
+     ("code", 2)),
+    ("exec_separated_streams", "exec",
+     {"command": "lua /tmp/_pit_sep.lua"},
+     ("streams", ("OUT", "ERR"))),
+    # v0.3.126: stderr 已分离（不再靠 2>&1 合并）。lua 包装器把
+    # "could not open ... for reading" 写 stderr；ok 语义不变（仍 true）。
     ("exec_stderr_merge", "exec",
      {"command": "lua /tmp/no_such_script_xyz.lua"},
-     ("ok", "file not found")),  # 真 stderr 测试: lua 错误写 stderr, agent popen 追加 2>&1 后应捕获
+     ("ok", "could not open")),
     # (旧用例 `echo to-stderr 1>&2` 已删: 叠加 agent 的 2>&1 后, POSIX 语义下
     #  stdout 目标被改到 stderr(丢弃), 真 bash 同样无输出——测的不是合并)
     ("exec_error_prefix", "exec",
@@ -403,6 +422,10 @@ def main():
         if not ok:
             print("SETUP write failed: %s %s" % (res, note), file=sys.stderr)
             sys.exit(2)
+        # v0.3.126: 分离流探针（写 OUT→stdout、ERR→stderr）
+        one_cmd(base, tok, "write",
+                {"path": "/tmp/_pit_sep.lua",
+                 "content": 'io.write("OUT") io.stderr:write("ERR")\n'})
         ok, res, note = one_cmd(base, tok, "exec",
                                 {"command": "lua /tmp/pit_setup.lua && cat /tmp/setup_done"})
         if not ok or "setup-done" not in res:
@@ -415,7 +438,7 @@ def main():
     results = []
     for name, op, op_args, expect in CASES_:
         t0 = time.time()
-        ok, res, note = one_cmd(base, tok, op, op_args)
+        ok, res, note, rec = one_cmd(base, tok, op, op_args)
         dt = time.time() - t0
         # 服务器拒收类期望（v0.3.125r2 413 过大 / v0.3.125r6 400 单行
         # 与 emoji / 429 队列满）: note 带 HTTP 码 + 消息片段
@@ -459,6 +482,21 @@ def main():
             actual = res
             if expect[0] == "observe":
                 verdict, expected = "OBSERVE", "(观察)"
+            elif expect[0] == "code":
+                # v0.3.126: 真实退出码（rec["code"]，由 shared.exec 提供）
+                got = (rec or {}).get("code")
+                verdict = "PASS" if got == expect[1] else "FAIL"
+                expected = "code == %r" % (expect[1],)
+                actual = "code=%r result=%r" % (got, (res or "")[:80])
+            elif expect[0] == "streams":
+                # v0.3.126: 分离流（rec["stdout"] / rec["stderr"]）
+                want_out, want_err = expect[1]
+                got_out = (rec or {}).get("stdout") or ""
+                got_err = (rec or {}).get("stderr") or ""
+                verdict = "PASS" if (want_out in got_out
+                                     and want_err in got_err) else "FAIL"
+                expected = "stdout~/%s/ stderr~/%s/" % (want_out, want_err)
+                actual = "stdout=%r stderr=%r" % (got_out[:60], got_err[:60])
             elif expect[0] == "ok":
                 m = re.search(expect[1], res or "", re.M)
                 verdict = "PASS" if (ok and m) else "FAIL"

@@ -255,28 +255,29 @@ local function watchdog_cap(timeout_arg)
   return math.min(t, MAX_EXEC_HARD_CAP) + WATCHDOG_MARGIN
 end
 
--- fn 返回 (s, is_err)；超时/kill 失败返回 (timeout_msg, true)。
+-- fn 返回 (s, is_err[, meta])；超时/kill 失败返回 (timeout_msg, true)。
 -- 无 thread 库环境（mock/测试）回退内联执行。
 -- v0.3.125r6: 等待改 wait_thread 轮询（ocvm 实证 waitForAll 长超时
 -- event.pull 不触发——cap=35s 实测卡 100s+，守护活性不变量失守）。
+-- v0.3.126: 透传第三个返回值 meta（exec 的分离流/退出码结构化字段）。
 local function run_guarded(fn, cap, timeout_msg)
   local ok_t, thread = pcall(require, "thread")
   if not ok_t or type(thread) ~= "table" or type(thread.create) ~= "function" then
-    local ok_r, s, is_err = pcall(fn)
+    local ok_r, s, is_err, meta = pcall(fn)
     if not ok_r then return "tool crash: " .. tostring(s), true end
-    return s, is_err
+    return s, is_err, meta
   end
   local box = {}
   local t = thread.create(function()
-    local ok_r, s, is_err = pcall(fn)
-    if not ok_r then s, is_err = "tool crash: " .. tostring(s), true end
-    box.s, box.e, box.done = s, is_err, true
+    local ok_r, s, is_err, meta = pcall(fn)
+    if not ok_r then s, is_err, meta = "tool crash: " .. tostring(s), true, nil end
+    box.s, box.e, box.m, box.done = s, is_err, meta, true
   end)
   if not wait_thread(box, cap) then
     pcall(t.kill, t)  -- 硬杀子线程（卡 C++ 阻塞时在下一让出点生效）
     return timeout_msg, true
   end
-  return box.s, box.e
+  return box.s, box.e, box.m
 end
 
 -- v0.3.125r6: 错误信息清洗——单文件构建的 pcall 错误带内部路径
@@ -514,7 +515,8 @@ local function execute_op(cmd)
     -- execute.run 里 `local json = deps.json` 会 index nil 崩溃
     -- （2026-11-24 ocvm 实证: "tool crash: execute.lua:36: attempt to index"）。
     local deps = (opts and opts.deps) or {json = json}
-    local ok_r, result, tool_is_err = pcall(execute_mod.run, tool, encoded, deps)
+    local ok_r, result, tool_is_err, tool_meta =
+      pcall(execute_mod.run, tool, encoded, deps)
     if not ok_r then return "tool crash: " .. tostring(result), true end
     local s = tostring(result)
     -- v0.3.125r3: 结构化错误标志——file/shell 工具层直接返回 (text, is_err)，
@@ -522,7 +524,7 @@ local function execute_op(cmd)
     -- 开头被误判失败）。is_err=true 的合法场景: 工具 pcall 崩溃、参数解析
     -- 失败、Unknown tool、guard 拒绝、内存护栏、超时杀进程、文件错误。
     if type(tool_is_err) == "boolean" then
-      return clean_err(s), tool_is_err
+      return clean_err(s), tool_is_err, tool_meta
     end
     -- 工具未提供标志（插件工具等）: 回退三前缀判定。
     -- v0.3.125r2: 护栏拒绝与超时杀进程也以错误语义回传——实证坑:
@@ -531,7 +533,7 @@ local function execute_op(cmd)
     local is_err = s:match("^Error") ~= nil
       or s:match("^rejected by guard") ~= nil
       or s:match("^shell_execute timeout") ~= nil
-    return clean_err(s), is_err
+    return clean_err(s), is_err, tool_meta
   end
   if guard_cap then
     -- v0.3.125r6: exec 走外层看门狗（内层 shell 超时 +30s 余量兜底）
@@ -683,7 +685,15 @@ end
 --   meta {rid, total, held, more}；外部驱动用 fetch op 按 offset 续取。
 --   单槽缓存: 新的大结果替换旧的；TTL 600s 过期清槽。
 --   held < total 时驱动知道结果被截断（4MB 机内存安全优先）。
-local function report(id, s, is_err)
+-- v0.3.126: extra 是工具的结构化附加字段（目前只有 exec 提供
+-- {native, stdout, stderr, code, code_trusted, timed_out, streamed}）。
+-- 作为**新增**的 payload 字段回传——旧客户端只读 result，不受影响；
+-- 新客户端（ssh_relay / remote_server client）据此分离流与真实退出码。
+-- 注意：分页（rid/total/held/more）只作用于合并后的 result 字符串，
+-- extra 里的 stdout/stderr 是**未分页**的（受 shared.exec 的环形缓冲
+-- 上限约束，默认每流 128KB），故只在 result 未超限时附带，避免
+-- 双份大字段撑爆 poll 响应。
+local function report(id, s, is_err, extra)
   local total = #s
   local meta = nil
   local out = s
@@ -705,6 +715,26 @@ local function report(id, s, is_err)
     payload.total = meta.total
     payload.held = meta.held
     payload.more = meta.more
+  end
+  -- 结构化字段：只在未分页时附带（见上方注释）。
+  -- 再加一道体积闸：stdout+stderr 合计超过 MAX_RESULT 时只带退出码，
+  -- 不带两路原文——否则 payload 可能逼近服务器 _read_body 的 512KB 上限
+  -- 而被静默丢弃（返回 None → "bad json" → 结果永久 pending）。
+  if type(extra) == "table" and not meta then
+    local so = extra.stdout or ""
+    local se = extra.stderr or ""
+    local fits = (#so + #se) <= MAX_RESULT
+    if extra.native ~= nil then payload.native = extra.native end
+    if fits then
+      if extra.stdout ~= nil then payload.stdout = so end
+      if extra.stderr ~= nil then payload.stderr = se end
+    else
+      payload.streams_omitted = #so + #se
+    end
+    if extra.code ~= nil then payload.code = extra.code end
+    if extra.code_trusted ~= nil then payload.code_trusted = extra.code_trusted end
+    if extra.timed_out ~= nil then payload.timed_out = extra.timed_out end
+    if extra.streamed ~= nil then payload.streamed = extra.streamed end
   end
   local ok_e, payload_enc = pcall(json.encode, payload)
   if not ok_e then
@@ -751,9 +781,9 @@ local function loop()
       else
         state.cmds = state.cmds + 1
         state.last_op = cmd.op
-        local s, is_err = execute_op(cmd)
+        local s, is_err, meta = execute_op(cmd)
         state.last_ok = not is_err
-        report(cmd.id, s, is_err)
+        report(cmd.id, s, is_err, meta)
       end
     else
       state.errors = state.errors + 1

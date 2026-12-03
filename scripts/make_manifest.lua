@@ -83,6 +83,27 @@ for _, rel in ipairs(relpaths) do
   total = total + #content
 end
 
+-- shared 模块（src/shared/shared/*.lua）。
+-- 为什么必须打包：agent.patch 里 `require("shared.clock")`，缺了它
+-- 整个 agent 加载失败（真机实测：/lib/package.lua:98 module 'agent.patch'
+-- load failed -> module 'shared.clock' not found）。
+-- 安装后落到 <DEST>/agent/shared/，package.path 里有
+-- "<DEST>/agent/?.lua" 所以 require("shared.clock") 能命中。
+local SHARED_SRC = ROOT .. "/src/shared/shared"
+local shared_relpaths = scan_lua_files(SHARED_SRC)
+table.sort(shared_relpaths)
+for _, rel in ipairs(shared_relpaths) do
+  local content = lf_normalize(read_file(SHARED_SRC .. "/" .. rel))
+  local chunk, err = load(content, "@shared/" .. rel)
+  if not chunk then
+    print("SYNTAX ERROR in src/shared/shared/" .. rel .. ":")
+    print(tostring(err))
+    os.exit(1)
+  end
+  entries[#entries + 1] = { rel = "shared/" .. rel, bytes = #content }
+  total = total + #content
+end
+
 -- 根目录分发文件（install.lua 以 "/" 前缀下载，装到 agent 目录）
 for _, extra in ipairs({ "docs.lua" }) do
   local content = lf_normalize(read_file(ROOT .. "/" .. extra))

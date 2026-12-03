@@ -361,6 +361,13 @@ def make_handler(state):
                     for k in ("rid", "total", "held", "more"):
                         if k in rep:
                             rec[k] = rep[k]
+                    # v0.3.126: exec 结构化字段透传（分离流 + 真实退出码）。
+                    # 旧客户端只读 result，多出的键不影响它们。
+                    for k in ("native", "stdout", "stderr", "code",
+                              "code_trusted", "timed_out", "streamed",
+                              "streams_omitted"):
+                        if k in rep:
+                            rec[k] = rep[k]
                     state.results[rid] = rec
                     state.cond.notify_all()
                 log("report %s ok=%s (%d chars)" % (
@@ -605,6 +612,30 @@ def cmd_client(args):
             ok = r.get("ok")
             # v0.3.125r5: 大结果自动分页（首块 64KB + fetch 续块）
             result = fetch_all(base, tok, r, time.time() + args.wait)
+            # v0.3.126: exec 分离流——有结构化字段时按流分别输出，
+            # 否则退回合并文本（旧 agent / io.popen 回退路径）。
+            if op == "exec" and r.get("stdout") is not None:
+                out = r.get("stdout") or ""
+                err = r.get("stderr") or ""
+                if out:
+                    sys.stdout.write(out)
+                    if not out.endswith("\n"):
+                        sys.stdout.write("\n")
+                if err:
+                    sys.stderr.write(err)
+                    if not err.endswith("\n"):
+                        sys.stderr.write("\n")
+                if not out and not err:
+                    print("(no output)")
+                code = r.get("code")
+                if isinstance(code, int) and code != 0:
+                    note = "" if r.get("code_trusted") else \
+                        "（不可信：经 bin/lua.lua 的命令恒 0）"
+                    print("[exit code %d]%s" % (code, note), file=sys.stderr)
+                if not ok:
+                    print("[remote: 执行报错]", file=sys.stderr)
+                    return 1
+                return 0
             print(result if result != "" else "(no output)")
             if not ok:
                 print("[remote: 执行报错]", file=sys.stderr)
