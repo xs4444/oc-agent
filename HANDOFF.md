@@ -37,7 +37,7 @@ cancel、auth。设计文档：`docs/REMOTE_PROTOCOL.md`（§8 有 32 条实证�
 | 机器人备份 | 游戏机 `/mnt/857/robot_home_backup/`，61 文件 / 394,827 B，**逐字节校验 61/61 一致** |
 | v6 e2e | **11/11 ALL GREEN**（2026-09-14 基线） |
 
-### 2.2 仓库侧（`/home/<user>/aiProjects/mieAgent`）
+### 2.2 仓库侧（`<repo>`）
 
 - v5 相关文件**已删除**：`remote_debug/remote_debug.lua`（v5 服务器）、
   `remote_debug/listen.lua`（早期探针）。
@@ -81,7 +81,7 @@ cancel、auth。设计文档：`docs/REMOTE_PROTOCOL.md`（§8 有 32 条实证�
 ## 4. 设备访问（照抄即可）
 
 ```bash
-cd /home/<user>/aiProjects/mieAgent
+cd <repo>
 # 内网穿透地址属敏感信息，不入库：用环境变量传入（实际地址问用户/见本地笔记）
 export OC_REMOTE_BASE="https://<你的内网穿透域名>:<端口>"
 
