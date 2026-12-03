@@ -5,7 +5,7 @@
     "debug.lua": 16478,
     "execute.lua": 3738,
     "http.lua": 14384,
-    "init.lua": 139542,
+    "init.lua": 140613,
     "interrupt.lua": 4297,
     "json.lua": 10581,
     "patch.lua": 10639,
@@ -30,5 +30,5 @@
     "shared/wire.lua": 3684,
     "docs.lua": 16742
   },
-  "version": "2026-12-04T0642"
+  "version": "2026-12-04T0703"
 }

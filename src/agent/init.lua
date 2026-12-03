@@ -25,13 +25,24 @@ do
   --      the agent dir)
   -- The chosen candidate is validated against the filesystem (must
   -- contain this script's sibling modules, e.g. json.lua) before use.
+  -- 验证候选目录：必须同时有 json.lua 和 shared/clock.lua。
+  -- 为什么两个都要：只查 json.lua 时，若安装不完整（json.lua 在但
+  -- shared/ 没装）会误判为有效目录，随后 require("shared.clock") 失败
+  -- 且候选路径里根本没有 <dir>/shared/clock.lua —— 真机 2026-12-04 实测。
+  -- 两个都查能把"装了一半"的目录判为无效，回退到下一个候选。
+  local function dir_ok(fs, c)
+    local ok1, ex1 = pcall(fs.exists, c .. "/json.lua")
+    if not (ok1 and ex1) then return false end
+    local ok2, ex2 = pcall(fs.exists, c .. "/shared/clock.lua")
+    return ok2 and ex2
+  end
+
   local function pick_dir(cands)
     local ok_fs, fs = pcall(require, "filesystem")
     for _, c in ipairs(cands) do
       if type(c) == "string" and c ~= "" then
         if ok_fs then
-          local ok_ex, ex = pcall(fs.exists, c .. "/json.lua")
-          if ok_ex and ex then return c end
+          if dir_ok(fs, c) then return c end
         else
           return c  -- no fs (host tests): trust the candidate
         end
@@ -60,7 +71,13 @@ do
     -- via require (they sit next to this script on package.path).
   end
   local parent = self_dir:match("^(.*)[/\\][^/\\]+$") or "."
-  package.path = parent .. "/?.lua;" .. package.path
+  -- 两条路径都要有，缺一不可：
+  --   parent/?.lua      -> require("agent.json") 命中 <parent>/agent/json.lua
+  --   self_dir/?.lua    -> require("shared.clock") 命中 <self_dir>/shared/clock.lua
+  -- 只加 parent 时 shared.* 会去找 <parent>/shared/clock.lua（不存在），
+  -- 真机实测报 "module 'shared.clock' not found" 且候选路径里根本没有
+  -- <self_dir>/shared/clock.lua —— 就是这个原因。
+  package.path = parent .. "/?.lua;" .. self_dir .. "/?.lua;" .. package.path
   AGENT_DIR = self_dir
 end
 

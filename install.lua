@@ -558,7 +558,13 @@ if manifest then
     if lf then
       lf:write("-- agent launcher (created by install.lua)\n")
       lf:write("AGENT_DIR = " .. string.format("%q", AGENT_DIR) .. "\n")
-      lf:write("package.path = " .. string.format("%q", AGENT_DIR .. "/../?.lua;") .. " .. (package.path or '')\n")
+      -- 两条路径都要有：
+      --   AGENT_DIR/../?.lua  -> require("agent.json") 命中 <parent>/agent/json.lua
+      --   AGENT_DIR/?.lua     -> require("shared.clock") 命中 <AGENT_DIR>/shared/clock.lua
+      -- 只加前者时 shared.* 会去找 <parent>/shared/clock.lua（不存在）。
+      -- 真机实测（2026-12-04）：报 module 'shared.clock' not found，
+      -- 候选路径里根本没有 <AGENT_DIR>/shared/clock.lua。
+      lf:write("package.path = " .. string.format("%q", AGENT_DIR .. "/../?.lua;" .. AGENT_DIR .. "/?.lua;") .. " .. (package.path or '')\n")
       lf:write("local chunk = assert(loadfile(AGENT_DIR .. '/agent.lua'))\n")
       lf:write("chunk(...)\n")
       lf:close()
