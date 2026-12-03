@@ -424,8 +424,18 @@ if manifest then
       skipped = skipped + 1
     else
       print("更新 " .. relpath .. " (期望 " .. expected .. " 字节)")
-      -- 根目录工具（docs.lua）用根前缀下载
-      local prefix = (relpath == "docs.lua") and "/" or nil
+      -- URL 前缀按文件来源分三种：
+      --   docs.lua          -> 仓库根（/docs.lua）
+      --   shared/*.lua      -> src/shared/shared/（模块名是 shared.xxx，
+      --                        但物理路径在 src/shared/shared/xxx.lua）
+      --   其余 agent 模块   -> src/agent/（默认）
+      local prefix
+      if relpath == "docs.lua" then
+        prefix = "/"
+      elseif relpath:match("^shared/") then
+        prefix = "/src/shared/shared/"
+        relpath = relpath:gsub("^shared/", "")
+      end
       local ok = download_verified(relpath, dest, expected, 3, prefix)
       if ok then
         installed = installed + 1
