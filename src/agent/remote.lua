@@ -161,9 +161,22 @@ local function wait_thread(box, timeout)
   return box.done
 end
 
+-- 读模式：默认 "guarded"（子线程 + wait_thread 轮询）。
+--
+-- "sync" 强制走 read_sync（纯同步读，每 chunk os.sleep(0.02) 让出）。
+-- 为什么需要：独立守护（dist/remote.lua）的主线程阻塞在 event.pull 上时，
+-- 子线程拿不到调度 —— 真机实测 2026-12-04：守护启动了、relay 却零 poll。
+-- agent 里没这问题（主线程在 TUI 事件循环里让出）。
+local READ_MODE = "guarded"
+
 -- 看门狗读: 子线程读 + wait_thread 轮询；任何路径都 close handle。
 -- 返回 body, err。timeout 可覆盖（report 用 10s 短超时）。
 local function read_guarded(handle, limit, timeout)
+  if READ_MODE == "sync" then
+    local body, err = read_sync(handle, limit, timeout)
+    pcall(function() handle:close() end)
+    return body, err
+  end
   timeout = timeout or POLL_TIMEOUT
   local ok_th, thread = pcall(require, "thread")
   if not ok_th or not thread or type(thread.create) ~= "function" then
@@ -894,6 +907,11 @@ end
 return {
   start = start,
   stop = stop,
+  -- 独立守护用：强制同步读（见 READ_MODE 注释）。
+  set_read_mode = function(mode)
+    if mode == "sync" or mode == "guarded" then READ_MODE = mode return true end
+    return false, "mode must be 'sync' or 'guarded'"
+  end,
   shutdown = shutdown,
   is_running = is_running,
   status = status,
