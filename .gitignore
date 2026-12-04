@@ -43,6 +43,10 @@ test_harness/agent_history.txt
 # ocremote 单文件构建产物（scripts/build_ocremote.py 生成；源码在
 # remote_debug/ + remote_client/ + src/shared/，产物不入库）
 dist/
+# 例外：独立远控守护（scripts/build_remote.py 生成）。
+# 必须入库 —— AGENTS.md 硬规则「推到真机的文件必须提交」，否则
+# update.lua 下次 tag 更新会覆盖掉未提交的改动。
+!dist/remote.lua
 
 # SSH 前端的主机密钥（首次运行自动生成，绝不入版本库）
 .ssh_host_key
